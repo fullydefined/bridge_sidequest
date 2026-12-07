@@ -55,16 +55,12 @@ html, body {
   margin-right: 8px;
 }
 
-.brand-mark {
-  width: 30px;
-  height: 30px;
+.brand-mark-img {
+  width: 32px;
+  height: 32px;
   border-radius: 7px;
-  background: linear-gradient(135deg, #0284c7, #38bdf8);
-  color: #082f49;
-  font-weight: 800;
-  font-size: 16px;
-  display: grid;
-  place-items: center;
+  display: block;
+  flex-shrink: 0;
 }
 
 .brand-text h1 {
