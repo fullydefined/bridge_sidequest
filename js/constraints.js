@@ -1,13 +1,13 @@
 /**
- * Constraint, Snapping, Auto-Curve & Freehand-Fit Engine for LFAM Bridge CAD:
- * - X-Symmetry topology mapping & enforcement (preserving per-node radius & per-edge bend)
- * - On-curve corner dragging with sticky snapped anchors
- * - Exact Rounded-Corner Outer-Bead-to-Box Snapping (1-wall & 2-wall corners)
- * - Exact Stepover Snapping (Arc-to-Segment, Arc-to-Arc, Segment-to-Segment at SO = factor * Lw)
- * - Auto-Curve Segments (tend to be straight, smoothly curve only when needed!)
- * - 3 Drag Modes: 'dead_stop' | 'auto_curve' | 'loose'
- * - Freehand Stroke Simplification & "Fit to Requirements" Repair Solver (with short bevel lines!)
- * - 3+ Adjacent Lines Hotspot & Excessive Overlap Analyzer
+ * Constraint, Snapping, Locking, Freehand-Fit & Hotspot Engine for Circle-Tangent LFAM Bridges:
+ * - Each corner is a circle (cx, cy, turn: +1|-1, radius?, locked?)
+ * - Corners naturally bend > 180° (up to ~335°!) without singularity
+ * - Snapped & locked corners STICK permanently to their exact position when other nodes move!
+ * - Exact 1-step Rounded-Corner-to-Box Snap (1-wall & 2-wall corners)
+ * - Exact 1-step Stepover Snap (Circle-to-Segment, Circle-to-Circle, Parallel Segment at SO = factor * Lw)
+ * - Hard Dead-Stop with boundary sliding + Loose mode for sketching
+ * - Freehand Sketch to Closest Fit + "Fit to Rules" (auto-inserts nodes/lines around obstacles & sharp pinches!)
+ * - 3+ Adjacent Lines Hotspot & Excessive Overlap Detector
  */
 (function (root) {
   'use strict';
@@ -18,27 +18,39 @@
 
   function cloneNodes(nodes) {
     return nodes.map(n => {
+      if (typeof n.cx === 'number' && typeof n.cy === 'number') {
+        const c = { cx: n.cx, cy: n.cy, turn: n.turn === 1 ? 1 : -1 };
+        if (typeof n.radius === 'number' && n.radius > 0) c.radius = n.radius;
+        if (n.locked) c.locked = true;
+        return c;
+      }
       const c = { x: n.x, y: n.y };
       if (typeof n.radius === 'number' && n.radius > 0) c.radius = n.radius;
-      if (typeof n.bend === 'number' && Math.abs(n.bend) > 1e-5) c.bend = n.bend;
-      if (n.pinned) c.pinned = true;
+      if (n.locked) c.locked = true;
       return c;
     });
   }
 
+  function effRadius(node, rMin) {
+    return Math.max(rMin, (typeof node.radius === 'number' && node.radius > 0) ? node.radius : rMin);
+  }
+
   // =========================================================================
-  // 1. X-SYMMETRY TOPOLOGY
+  // 1. X-SYMMETRY TOPOLOGY (CIRCLE NODES)
   // =========================================================================
 
-  function analyzeSymmetry(nodes, tol) {
+  function analyzeSymmetry(rawNodes, tol) {
     const eps = tol || 1.5;
-    const n = nodes.length;
+    const n = rawNodes.length;
     const mirrorMap = new Array(n).fill(-1);
     const centerlineIndices = [];
     const used = new Array(n).fill(false);
 
+    const getXY = (nd) => (typeof nd.cx === 'number' ? { x: nd.cx, y: nd.cy } : { x: nd.x, y: nd.y });
+
     for (let i = 0; i < n; i++) {
-      if (Math.abs(nodes[i].x) <= eps) {
+      const p = getXY(rawNodes[i]);
+      if (Math.abs(p.x) <= eps) {
         mirrorMap[i] = i;
         used[i] = true;
         centerlineIndices.push(i);
@@ -48,15 +60,15 @@
     let isSymmetric = true;
     for (let i = 0; i < n; i++) {
       if (used[i]) continue;
-      let bestJ = -1;
-      let bestD = Infinity;
-      const target = { x: -nodes[i].x, y: nodes[i].y };
+      const pi = getXY(rawNodes[i]);
+      const target = { x: -pi.x, y: pi.y };
+      let bestJ = -1, bestD = Infinity;
       for (let j = i + 1; j < n; j++) {
         if (used[j]) continue;
-        const d = G.dist(nodes[j], target);
+        const d = G.dist(getXY(rawNodes[j]), target);
         if (d < bestD) { bestD = d; bestJ = j; }
       }
-      if (bestJ !== -1 && bestD <= Math.max(eps * 2, 2.5)) {
+      if (bestJ !== -1 && bestD <= Math.max(eps * 2.5, 3.0)) {
         mirrorMap[i] = bestJ;
         mirrorMap[bestJ] = i;
         used[i] = true;
@@ -65,15 +77,14 @@
         isSymmetric = false;
       }
     }
+
     return { isSymmetric, mirrorMap, centerlineIndices };
   }
 
   function findMirroredEdgeIndex(edgeIndex, n, mirrorMap) {
     if (!mirrorMap) return -1;
-    const iA = edgeIndex;
-    const iB = (edgeIndex + 1) % n;
-    const mA = mirrorMap[iA];
-    const mB = mirrorMap[iB];
+    const iA = edgeIndex, iB = (edgeIndex + 1) % n;
+    const mA = mirrorMap[iA], mB = mirrorMap[iB];
     if (mA < 0 || mB < 0) return -1;
     if (mA === iB && mB === iA) return edgeIndex;
     for (let e = 0; e < n; e++) {
@@ -83,12 +94,16 @@
     return -1;
   }
 
-  function enforceXSymmetry(nodes, keepSide) {
+  /**
+   * Symmetrize a circle-node closed loop cleanly across X = 0.
+   */
+  function enforceXSymmetry(rawNodes, keepSide, rMin) {
     const side = keepSide || 'left';
+    const nodes = G.normalizeToCircleNodes(rawNodes, rMin || 10);
     const n = nodes.length;
     if (n < 3) return cloneNodes(nodes);
 
-    const sym = analyzeSymmetry(nodes, 2.0);
+    const sym = analyzeSymmetry(nodes, 2.5);
     if (sym.isSymmetric) {
       const out = cloneNodes(nodes);
       const visited = new Array(n).fill(false);
@@ -96,51 +111,43 @@
         if (visited[i]) continue;
         const j = sym.mirrorMap[i];
         if (j === i) {
-          out[i].x = 0;
+          out[i].cx = 0;
           visited[i] = true;
         } else if (j >= 0) {
           const keepIdx = (side === 'left')
-            ? (out[i].x <= out[j].x ? i : j)
-            : (out[i].x >= out[j].x ? i : j);
+            ? (out[i].cx <= out[j].cx ? i : j)
+            : (out[i].cx >= out[j].cx ? i : j);
           const otherIdx = keepIdx === i ? j : i;
-          const xAbs = Math.abs(out[keepIdx].x);
+          const xAbs = Math.abs(out[keepIdx].cx);
           const sign = side === 'left' ? -1 : 1;
-          out[keepIdx].x = sign * xAbs;
-          out[otherIdx].x = -sign * xAbs;
-          out[otherIdx].y = out[keepIdx].y;
+          out[keepIdx].cx = sign * xAbs;
+          out[otherIdx].cx = -sign * xAbs;
+          out[otherIdx].cy = out[keepIdx].cy;
+          out[otherIdx].turn = out[keepIdx].turn;
           if (out[keepIdx].radius) out[otherIdx].radius = out[keepIdx].radius;
           else delete out[otherIdx].radius;
+          if (out[keepIdx].locked || out[otherIdx].locked) {
+            out[keepIdx].locked = true;
+            out[otherIdx].locked = true;
+          }
           visited[i] = true;
           visited[j] = true;
-        }
-      }
-      // Sync mirrored edge bends (same sign under loop reversal!)
-      for (let e = 0; e < n; e++) {
-        const me = findMirroredEdgeIndex(e, n, sym.mirrorMap);
-        if (me >= 0 && me !== e) {
-          const midX = (out[e].x + out[(e + 1) % n].x) * 0.5;
-          const isKeep = side === 'left' ? midX <= 0 : midX >= 0;
-          if (isKeep) {
-            if (out[e].bend) out[me].bend = out[e].bend;
-            else delete out[me].bend;
-          }
         }
       }
       return out;
     }
 
-    // Clip asymmetric loop to half-plane and mirror cleanly
+    // Asymmetric circle loop -> clip center polygon to half-plane and mirror!
+    const poly = nodes.map(nd => ({ x: nd.cx, y: nd.cy, radius: nd.radius, locked: nd.locked }));
     const isInside = (p) => side === 'left' ? p.x <= 1e-6 : p.x >= -1e-6;
     const clipped = [];
     for (let i = 0; i < n; i++) {
-      const a = nodes[i];
-      const b = nodes[(i + 1) % n];
-      const inA = isInside(a);
-      const inB = isInside(b);
+      const a = poly[i], b = poly[(i + 1) % n];
+      const inA = isInside(a), inB = isInside(b);
       if (inA && inB) {
-        clipped.push({ x: a.x, y: a.y, radius: a.radius });
+        clipped.push({ ...a });
       } else if (inA && !inB) {
-        clipped.push({ x: a.x, y: a.y, radius: a.radius });
+        clipped.push({ ...a });
         const t = (0 - a.x) / (b.x - a.x);
         clipped.push({ x: 0, y: a.y + t * (b.y - a.y) });
       } else if (!inA && inB) {
@@ -151,20 +158,19 @@
 
     const clean = [];
     for (const p of clipped) {
-      if (clean.length === 0 || G.dist(clean[clean.length - 1], p) > 1e-3) clean.push(p);
+      if (clean.length === 0 || G.dist(clean[clean.length - 1], p) > 1e-2) clean.push(p);
     }
-    if (clean.length > 1 && G.dist(clean[0], clean[clean.length - 1]) < 1e-3) clean.pop();
+    if (clean.length > 1 && G.dist(clean[0], clean[clean.length - 1]) < 1e-2) clean.pop();
 
     const zeroIdx = [];
     for (let i = 0; i < clean.length; i++) {
-      if (Math.abs(clean[i].x) < 1e-3) { clean[i].x = 0; zeroIdx.push(i); }
+      if (Math.abs(clean[i].x) < 1e-2) { clean[i].x = 0; zeroIdx.push(i); }
     }
 
     if (zeroIdx.length >= 2) {
       let bestChain = null;
       for (let a = 0; a < zeroIdx.length; a++) {
-        const start = zeroIdx[a];
-        const end = zeroIdx[(a + 1) % zeroIdx.length];
+        const start = zeroIdx[a], end = zeroIdx[(a + 1) % zeroIdx.length];
         const chain = [];
         let idx = start, guard = 0;
         while (guard++ <= clean.length) {
@@ -172,36 +178,38 @@
           if (idx === end) break;
           idx = (idx + 1) % clean.length;
         }
-        const hasInterior = chain.some(p => Math.abs(p.x) > 1.0);
-        if (hasInterior && (!bestChain || chain.length > bestChain.length)) bestChain = chain;
+        if (chain.some(p => Math.abs(p.x) > 1.0) && (!bestChain || chain.length > bestChain.length)) {
+          bestChain = chain;
+        }
       }
-
       if (bestChain && bestChain.length >= 3) {
-        const result = [];
-        for (let i = 0; i < bestChain.length; i++) {
-          result.push({ x: bestChain[i].x, y: bestChain[i].y, ...(bestChain[i].radius ? { radius: bestChain[i].radius } : {}) });
-        }
+        const pts = [];
+        for (let i = 0; i < bestChain.length; i++) pts.push({ ...bestChain[i] });
         for (let i = bestChain.length - 2; i >= 1; i--) {
-          const p = bestChain[i];
-          result.push({ x: -p.x, y: p.y, ...(p.radius ? { radius: p.radius } : {}) });
+          pts.push({ ...bestChain[i], x: -bestChain[i].x });
         }
-        return removeCollinearAxisVertices(result);
+        // Remove redundant collinear x=0 vertices on flat crossing chords
+        const filtered = removeCollinearAxisPoints(pts);
+        return assignAutoTurns(filtered.map(p => ({
+          cx: p.x, cy: p.y, turn: -1,
+          ...(p.radius ? { radius: p.radius } : {}),
+          ...(p.locked ? { locked: true } : {}),
+        })));
       }
     }
-
     return cloneNodes(nodes);
   }
 
-  function removeCollinearAxisVertices(nodes) {
-    const out = cloneNodes(nodes);
+  function removeCollinearAxisPoints(pts) {
+    const out = pts.map(p => ({ ...p }));
     let changed = true;
     while (changed && out.length > 3) {
       changed = false;
       for (let i = 0; i < out.length; i++) {
-        if (Math.abs(out[i].x) > 1e-4) continue;
+        if (Math.abs(out[i].x) > 1e-3) continue;
         const prev = out[(i - 1 + out.length) % out.length];
         const next = out[(i + 1) % out.length];
-        if (Math.abs(prev.y - out[i].y) < 0.25 && Math.abs(next.y - out[i].y) < 0.25 && prev.x * next.x < 0) {
+        if (Math.abs(prev.y - out[i].y) < 0.5 && Math.abs(next.y - out[i].y) < 0.5 && prev.x * next.x < 0) {
           out.splice(i, 1);
           changed = true;
           break;
@@ -211,40 +219,99 @@
     return out;
   }
 
-  function applyVertexMove(nodes, nodeIndex, pos, symmetry, mirrorMap) {
-    const next = cloneNodes(nodes);
-    const m = symmetry && mirrorMap ? mirrorMap[nodeIndex] : -1;
-    if (symmetry && m === nodeIndex) {
-      next[nodeIndex].x = 0;
-      next[nodeIndex].y = pos.y;
-    } else {
-      next[nodeIndex].x = pos.x;
-      next[nodeIndex].y = pos.y;
-      if (symmetry && m >= 0 && m !== nodeIndex) {
-        next[m].x = -pos.x;
-        next[m].y = pos.y;
+  function assignAutoTurns(circleNodes) {
+    const n = circleNodes.length;
+    const out = cloneNodes(circleNodes);
+    for (let i = 0; i < n; i++) {
+      const prev = out[(i - 1 + n) % n];
+      const curr = out[i];
+      const next = out[(i + 1) % n];
+      const cr = (curr.cx - prev.cx) * (next.cy - curr.cy) - (curr.cy - prev.cy) * (next.cx - curr.cx);
+      out[i].turn = cr >= 0 ? 1 : -1;
+    }
+    return out;
+  }
+
+  /**
+   * Reconcile corner turn signs smoothly across 0° (straight line) while PRESERVING >180° wraps!
+   * - If a corner had small sweep (<85°) and suddenly jumps to >275°, it crossed 0° (straight) -> flip turn!
+   * - If a corner had sweep >85° and grows past 180° (e.g. 170° -> 195° -> 240°), KEEP turn!
+   */
+  function reconcileTurns(prevNodes, candNodes, indicesToCheck, rMin) {
+    const prevPath = G.computeFilletedPath(prevNodes, rMin, { clampForRender: true });
+    const candPath = G.computeFilletedPath(candNodes, rMin, { clampForRender: true });
+    const out = cloneNodes(candNodes);
+    let flipped = false;
+
+    for (const idx of indicesToCheck) {
+      if (idx < 0 || idx >= out.length) continue;
+      const pc = prevPath.corners[idx];
+      const cc = candPath.corners[idx];
+      if (!pc || !cc || pc.degenerate || cc.degenerate) continue;
+      const prevDeg = Math.abs(pc.sweep) * 180 / Math.PI;
+      const currDeg = Math.abs(cc.sweep) * 180 / Math.PI;
+      if (prevDeg < 85 && currDeg > 275) {
+        out[idx].turn = out[idx].turn === 1 ? -1 : 1;
+        flipped = true;
       }
+    }
+    return flipped ? out : candNodes;
+  }
+
+  function applyCircleMove(nodes, nodeIndex, newCenter, symmetry, mirrorMap, rMin) {
+    if (nodes[nodeIndex] && nodes[nodeIndex].locked) return null;
+    const m = symmetry && mirrorMap ? mirrorMap[nodeIndex] : -1;
+    if (symmetry && m >= 0 && nodes[m] && nodes[m].locked) return null;
+
+    const next = cloneNodes(nodes);
+    if (symmetry && m === nodeIndex) {
+      next[nodeIndex].cx = 0;
+      next[nodeIndex].cy = newCenter.y;
+    } else {
+      next[nodeIndex].cx = newCenter.x;
+      next[nodeIndex].cy = newCenter.y;
+      if (symmetry && m >= 0 && m !== nodeIndex) {
+        next[m].cx = -newCenter.x;
+        next[m].cy = newCenter.y;
+      }
+    }
+
+    if (rMin) {
+      const n = next.length;
+      const checkSet = new Set([nodeIndex, (nodeIndex - 1 + n) % n, (nodeIndex + 1) % n]);
+      if (symmetry && m >= 0) {
+        checkSet.add(m);
+        checkSet.add((m - 1 + n) % n);
+        checkSet.add((m + 1) % n);
+      }
+      return reconcileTurns(nodes, next, checkSet, rMin);
     }
     return next;
   }
 
   function applySegmentMove(nodes, edgeIndex, delta, symmetry, mirrorMap) {
-    const next = cloneNodes(nodes);
-    const n = next.length;
-    const iA = edgeIndex;
-    const iB = (edgeIndex + 1) % n;
+    const n = nodes.length;
+    const iA = edgeIndex, iB = (edgeIndex + 1) % n;
+    const checkIndices = new Set([iA, iB]);
+    if (symmetry && mirrorMap) {
+      if (mirrorMap[iA] >= 0) checkIndices.add(mirrorMap[iA]);
+      if (mirrorMap[iB] >= 0) checkIndices.add(mirrorMap[iB]);
+    }
+    for (const idx of checkIndices) {
+      if (nodes[idx] && nodes[idx].locked) return null; // Locked corner blocks segment shift!
+    }
 
+    const next = cloneNodes(nodes);
     if (!symmetry || !mirrorMap) {
-      next[iA].x += delta.x; next[iA].y += delta.y;
-      next[iB].x += delta.x; next[iB].y += delta.y;
+      next[iA].cx += delta.x; next[iA].cy += delta.y;
+      next[iB].cx += delta.x; next[iB].cy += delta.y;
       return next;
     }
 
-    const mA = mirrorMap[iA];
-    const mB = mirrorMap[iB];
+    const mA = mirrorMap[iA], mB = mirrorMap[iB];
     if (mA === iB && mB === iA) {
-      next[iA].y += delta.y;
-      next[iB].y += delta.y;
+      next[iA].cy += delta.y;
+      next[iB].cy += delta.y;
       return next;
     }
 
@@ -254,12 +321,12 @@
       moved.add(idx);
       const mir = mirrorMap[idx];
       if (mir === idx) {
-        next[idx].x = 0; next[idx].y += dy;
+        next[idx].cx = 0; next[idx].cy += dy;
       } else {
-        next[idx].x += dx; next[idx].y += dy;
+        next[idx].cx += dx; next[idx].cy += dy;
         if (mir >= 0 && !moved.has(mir)) {
           moved.add(mir);
-          next[mir].x -= dx; next[mir].y += dy;
+          next[mir].cx -= dx; next[mir].cy += dy;
         }
       }
     };
@@ -268,68 +335,8 @@
     return next;
   }
 
-  /**
-   * Apply an ON-CURVE corner move: moves corner `nodeIndex`'s rounded apex `curvePt`
-   * to `targetCurvePos`, AND keeps stationary corners glued to their current on-curve
-   * positions (`origCurvePts`) so snapped corners stick right where they were placed!
-   */
-  function applyOnCurveCornerMove(nodesOld, origCurvePts, nodeIndex, targetCurvePos, ctx, mirrorMap) {
-    const n = nodesOld.length;
-    const m = ctx.symmetry && mirrorMap ? mirrorMap[nodeIndex] : -1;
-    const targets = origCurvePts.map(p => ({ x: p.x, y: p.y }));
-
-    if (ctx.symmetry && m === nodeIndex) {
-      targets[nodeIndex] = { x: 0, y: targetCurvePos.y };
-    } else {
-      targets[nodeIndex] = { x: targetCurvePos.x, y: targetCurvePos.y };
-      if (ctx.symmetry && m >= 0 && m !== nodeIndex) {
-        targets[m] = { x: -targetCurvePos.x, y: targetCurvePos.y };
-      }
-    }
-
-    // Seed initial virtual shift for dragged node (+ mirror) for instant convergence
-    const seed = cloneNodes(nodesOld);
-    const dx = targets[nodeIndex].x - origCurvePts[nodeIndex].x;
-    const dy = targets[nodeIndex].y - origCurvePts[nodeIndex].y;
-    seed[nodeIndex].x += dx;
-    seed[nodeIndex].y += dy;
-    if (ctx.symmetry && m >= 0 && m !== nodeIndex) {
-      seed[m].x -= dx;
-      seed[m].y += dy;
-    }
-
-    // Adjust dragged node + its immediate neighbors (so neighbors' on-curve points STICK where snapped!)
-    const activeMask = new Array(n).fill(false);
-    const markLocal = (idx) => {
-      activeMask[idx] = true;
-      activeMask[(idx - 1 + n) % n] = true;
-      activeMask[(idx + 1) % n] = true;
-    };
-    markLocal(nodeIndex);
-    if (ctx.symmetry && m >= 0) markLocal(m);
-
-    const solved = G.solveVirtualFromOnCurve(seed, targets, ctx.rMin, { iterations: 7, activeMask });
-
-    // Enforce exact X-symmetry cleanup if enabled
-    if (ctx.symmetry && mirrorMap) {
-      for (let i = 0; i < n; i++) {
-        const mir = mirrorMap[i];
-        if (mir === i) solved[i].x = 0;
-        else if (mir > i) {
-          const avgX = (Math.abs(solved[i].x) + Math.abs(solved[mir].x)) * 0.5;
-          const avgY = (solved[i].y + solved[mir].y) * 0.5;
-          const s = solved[i].x >= 0 ? 1 : -1;
-          solved[i].x = s * avgX; solved[i].y = avgY;
-          solved[mir].x = -s * avgX; solved[mir].y = avgY;
-        }
-      }
-    }
-
-    return solved;
-  }
-
   // =========================================================================
-  // 2. CONFIGURATION VALIDITY (HARD CONSTRAINT PREDICATE)
+  // 2. HARD CONSTRAINT EVALUATION
   // =========================================================================
 
   function evaluateHardConstraints(nodes, ctx) {
@@ -369,420 +376,156 @@
   }
 
   // =========================================================================
-  // 3. AUTO-CURVE SEGMENTS ENGINE
-  //    "Make straight lines curve to meet the requirements automatically.
-  //     Make them tend to be straight but curve if moving a node requires it."
+  // 3. EXACT 1-STEP SNAPPING FOR CIRCLE-TANGENT CORNERS
+  //    Because each corner IS circle (C_i, R_i), snapping is 100% EXACT & STICKS FOREVER!
   // =========================================================================
 
-  function setEdgeBendSymmetric(nodes, edgeIdx, bendVal, symmetry, mirrorMap) {
-    const out = cloneNodes(nodes);
-    const n = out.length;
-    if (Math.abs(bendVal) < 1e-4) delete out[edgeIdx].bend;
-    else out[edgeIdx].bend = bendVal;
+  /**
+   * Exact 1-step flush snap of circle (C_i, R_i)'s outer bead to a single design space wall.
+   */
+  function solveCircleFlushToWall(center, R, wallEdge, lw, isCenterline) {
+    const outerR = R + lw / 2;
+    const n = wallEdge.inward;
+    const m = wallEdge.outward;
+    if (isCenterline && Math.abs(n.y) < 0.1) return null;
 
-    if (symmetry && mirrorMap) {
-      const me = findMirroredEdgeIndex(edgeIdx, n, mirrorMap);
-      if (me >= 0 && me !== edgeIdx) {
-        if (Math.abs(bendVal) < 1e-4) delete out[me].bend;
-        else out[me].bend = bendVal;
-      }
+    const gap = G.dot(G.sub(center, wallEdge.a), n) - outerR;
+    let snapped;
+    if (isCenterline) {
+      snapped = { x: 0, y: center.y - gap / n.y };
+    } else {
+      snapped = { x: center.x + gap * m.x, y: center.y + gap * m.y };
     }
-    return out;
+    const contact = { x: snapped.x + outerR * m.x, y: snapped.y + outerR * m.y };
+    const proj = G.dot(G.sub(contact, wallEdge.a), wallEdge.dir);
+    if (proj < -lw * 0.5 || proj > wallEdge.length + lw * 0.5) return null;
+    return { center: snapped, contact, wallEdge };
   }
 
   /**
-   * Given a candidate node configuration, try keeping affected edges STRAIGHT first.
-   * If straight fails `r_min` or `design_space` (e.g., clipping a reflex corner or acute angle),
-   * find the MINIMUM edge curvature `|bend|` that makes the configuration valid!
-   * Returns { nodes, curved: boolean, valid: boolean, check }.
+   * Exact 1-step 2x2 closed-form flush snap of circle (C_i, R_i)'s outer bead to TWO walls simultaneously!
    */
-  function tryAutoCurveEdges(nodes, affectedEdges, ctx, mirrorMap) {
-    const n = nodes.length;
-    const strictCtx = { ...ctx, deadStopRadius: true, deadStopBox: true, deadStopSelfCross: true };
-
-    // 1. Always try STRAIGHT first ("tend to be straight"!)
-    let straight = cloneNodes(nodes);
-    for (const ei of affectedEdges) {
-      delete straight[ei].bend;
-      if (ctx.symmetry && mirrorMap) {
-        const me = findMirroredEdgeIndex(ei, n, mirrorMap);
-        if (me >= 0) delete straight[me].bend;
-      }
-    }
-    // Also check if any OTHER previously bent edges can safely relax back to straight!
-    for (let e = 0; e < n; e++) {
-      if (straight[e].bend) {
-        const testRelax = setEdgeBendSymmetric(straight, e, 0, ctx.symmetry, mirrorMap);
-        if (evaluateHardConstraints(testRelax, strictCtx).valid) {
-          straight = testRelax;
-        }
-      }
-    }
-
-    const chkStraight = evaluateHardConstraints(straight, strictCtx);
-    if (chkStraight.valid) {
-      return { nodes: straight, curved: false, valid: true, check: chkStraight };
-    }
-
-    if (!ctx.autoCurveEdges) {
-      return { nodes: straight, curved: false, valid: false, check: chkStraight };
-    }
-
-    // Deduplicate affected edges (avoid testing both an edge and its symmetry mirror separately)
-    const uniqueEdges = [];
-    const seen = new Set();
-    for (const ei of affectedEdges) {
-      const eMod = ((ei % n) + n) % n;
-      if (seen.has(eMod)) continue;
-      seen.add(eMod);
-      if (ctx.symmetry && mirrorMap) {
-        const me = findMirroredEdgeIndex(eMod, n, mirrorMap);
-        if (me >= 0) seen.add(me);
-      }
-      uniqueEdges.push(eMod);
-    }
-
-    const bendSteps = [0.08, 0.16, 0.25, 0.36, 0.48, 0.62, 0.78, 0.95];
-
-    // Helper: refine minimal winning bend between 0 and winB via binary search
-    const refineSingleBend = (base, edgeIdx, winB) => {
-      let lo = 0, hi = winB;
-      let best = setEdgeBendSymmetric(base, edgeIdx, winB, ctx.symmetry, mirrorMap);
-      for (let it = 0; it < 7; it++) {
-        const mid = (lo + hi) * 0.5;
-        const cand = setEdgeBendSymmetric(base, edgeIdx, mid, ctx.symmetry, mirrorMap);
-        if (evaluateHardConstraints(cand, strictCtx).valid) {
-          hi = mid;
-          best = cand;
-        } else {
-          lo = mid;
-        }
-      }
-      return best;
-    };
-
-    // 2. Try curving a single affected edge with minimal |bend|
-    for (const mag of bendSteps) {
-      for (const ei of uniqueEdges) {
-        for (const sign of [1, -1]) {
-          const cand = setEdgeBendSymmetric(straight, ei, sign * mag, ctx.symmetry, mirrorMap);
-          const chk = evaluateHardConstraints(cand, strictCtx);
-          if (chk.valid) {
-            const refined = refineSingleBend(straight, ei, sign * mag);
-            return { nodes: refined, curved: true, valid: true, check: evaluateHardConstraints(refined, strictCtx) };
-          }
-        }
-      }
-    }
-
-    // 3. Try curving BOTH incident edges together (e.g. widening an acute V-peak like a Gothic arch!)
-    if (uniqueEdges.length >= 2) {
-      const e1 = uniqueEdges[0], e2 = uniqueEdges[1];
-      for (const mag of bendSteps) {
-        for (const [s1, s2] of [[1, -1], [-1, 1], [1, 1], [-1, -1]]) {
-          let cand = setEdgeBendSymmetric(straight, e1, s1 * mag, ctx.symmetry, mirrorMap);
-          cand = setEdgeBendSymmetric(cand, e2, s2 * mag, ctx.symmetry, mirrorMap);
-          const chk = evaluateHardConstraints(cand, strictCtx);
-          if (chk.valid) {
-            // Refine scale factor t in [0, 1]
-            let lo = 0, hi = 1, best = cand;
-            for (let it = 0; it < 6; it++) {
-              const mid = (lo + hi) * 0.5;
-              let c2 = setEdgeBendSymmetric(straight, e1, s1 * mag * mid, ctx.symmetry, mirrorMap);
-              c2 = setEdgeBendSymmetric(c2, e2, s2 * mag * mid, ctx.symmetry, mirrorMap);
-              if (evaluateHardConstraints(c2, strictCtx).valid) { hi = mid; best = c2; }
-              else lo = mid;
-            }
-            return { nodes: best, curved: true, valid: true, check: evaluateHardConstraints(best, strictCtx) };
-          }
-        }
-      }
-    }
-
-    return { nodes: straight, curved: false, valid: false, check: chkStraight };
-  }
-
-  // =========================================================================
-  // 4. SMART SNAPPING ENGINE (ROUNDED-CORNER TO BOX + STEPOVER + ALIGN)
-  // =========================================================================
-
-  function solveCornerFlushToWall(baseNodes, nodeIndex, startPos, wallEdge, ctx, mirrorMap) {
-    let pos = { x: startPos.x, y: startPos.y };
-    const halfW = ctx.lw / 2;
-    const isCenterline = ctx.symmetry && mirrorMap && mirrorMap[nodeIndex] === nodeIndex;
-    const m = wallEdge.outward;
-    const n = wallEdge.inward;
-
-    if (isCenterline && Math.abs(n.y) < 0.1) return null;
-
-    let lastContact = null;
-    for (let iter = 0; iter < 8; iter++) {
-      const cand = applyVertexMove(baseNodes, nodeIndex, pos, ctx.symmetry, mirrorMap);
-      const path = G.computeFilletedPath(cand, ctx.rMin, { clampForRender: true });
-      const corner = path.corners[nodeIndex];
-      if (!corner || corner.degenerate) return null;
-
-      let gap;
-      if (!corner.isStraight && corner.center) {
-        const angM = Math.atan2(m.y, m.x);
-        const outerR = corner.actualR + halfW;
-        if (G.isAngleInArc(angM, corner.startAngle, corner.sweep, 0.12)) {
-          gap = G.dot(G.sub(corner.center, wallEdge.a), n) - outerR;
-          lastContact = { x: corner.center.x + outerR * m.x, y: corner.center.y + outerR * m.y };
-        } else {
-          const gIn = G.dot(G.sub(corner.tIn, wallEdge.a), n) - halfW;
-          const gOut = G.dot(G.sub(corner.tOut, wallEdge.a), n) - halfW;
-          if (gIn <= gOut) {
-            gap = gIn; lastContact = { x: corner.tIn.x + halfW * m.x, y: corner.tIn.y + halfW * m.y };
-          } else {
-            gap = gOut; lastContact = { x: corner.tOut.x + halfW * m.x, y: corner.tOut.y + halfW * m.y };
-          }
-        }
-      } else {
-        gap = G.dot(G.sub(corner.vertex, wallEdge.a), n) - halfW;
-        lastContact = { x: corner.vertex.x + halfW * m.x, y: corner.vertex.y + halfW * m.y };
-      }
-
-      if (Math.abs(gap) < 1e-4) break;
-      if (isCenterline) {
-        pos = { x: 0, y: pos.y - (gap / n.y) * 0.9 };
-      } else {
-        pos = { x: pos.x + gap * m.x * 0.92, y: pos.y + gap * m.y * 0.92 };
-      }
-    }
-
-    if (!lastContact) return null;
-    const proj = G.dot(G.sub(lastContact, wallEdge.a), wallEdge.dir);
-    if (proj < -halfW || proj > wallEdge.length + halfW) return null;
-    return { pos, contact: lastContact, wallEdge };
-  }
-
-  function solveCornerFlushToTwoWalls(baseNodes, nodeIndex, startPos, e1, e2, ctx, mirrorMap) {
-    if (ctx.symmetry && mirrorMap && mirrorMap[nodeIndex] === nodeIndex) return null;
+  function solveCircleFlushToTwoWalls(center, R, e1, e2, lw) {
     const det = G.cross(e1.inward, e2.inward);
     if (Math.abs(det) < 0.15) return null;
-
-    let pos = { x: startPos.x, y: startPos.y };
-    const halfW = ctx.lw / 2;
-    let c1 = null, c2 = null;
-
-    const evalGap = (corner, wall) => {
-      const m = wall.outward, n = wall.inward;
-      if (!corner.isStraight && corner.center) {
-        const angM = Math.atan2(m.y, m.x);
-        const outerR = corner.actualR + halfW;
-        if (G.isAngleInArc(angM, corner.startAngle, corner.sweep, 0.18)) {
-          return {
-            gap: G.dot(G.sub(corner.center, wall.a), n) - outerR,
-            contact: { x: corner.center.x + outerR * m.x, y: corner.center.y + outerR * m.y },
-          };
-        }
-        const gIn = G.dot(G.sub(corner.tIn, wall.a), n) - halfW;
-        const gOut = G.dot(G.sub(corner.tOut, wall.a), n) - halfW;
-        return gIn <= gOut
-          ? { gap: gIn, contact: { x: corner.tIn.x + halfW * m.x, y: corner.tIn.y + halfW * m.y } }
-          : { gap: gOut, contact: { x: corner.tOut.x + halfW * m.x, y: corner.tOut.y + halfW * m.y } };
-      }
-      return {
-        gap: G.dot(G.sub(corner.vertex, wall.a), n) - halfW,
-        contact: { x: corner.vertex.x + halfW * m.x, y: corner.vertex.y + halfW * m.y },
-      };
-    };
-
-    for (let iter = 0; iter < 10; iter++) {
-      const cand = applyVertexMove(baseNodes, nodeIndex, pos, ctx.symmetry, mirrorMap);
-      const path = G.computeFilletedPath(cand, ctx.rMin, { clampForRender: true });
-      const corner = path.corners[nodeIndex];
-      if (!corner || corner.degenerate) return null;
-
-      const r1 = evalGap(corner, e1);
-      const r2 = evalGap(corner, e2);
-      c1 = r1.contact; c2 = r2.contact;
-      if (Math.abs(r1.gap) < 1e-4 && Math.abs(r2.gap) < 1e-4) break;
-
-      const n1 = e1.inward, n2 = e2.inward;
-      const dx = (-r1.gap * n2.y - (-r2.gap) * n1.y) / det;
-      const dy = (n1.x * (-r2.gap) - n2.x * (-r1.gap)) / det;
-      pos = { x: pos.x + dx * 0.9, y: pos.y + dy * 0.9 };
-    }
-
-    if (!c1 || !c2) return null;
+    const outerR = R + lw / 2;
+    const g1 = G.dot(G.sub(center, e1.a), e1.inward) - outerR;
+    const g2 = G.dot(G.sub(center, e2.a), e2.inward) - outerR;
+    const n1 = e1.inward, n2 = e2.inward;
+    const dx = (-g1 * n2.y - (-g2) * n1.y) / det;
+    const dy = (n1.x * (-g2) - n2.x * (-g1)) / det;
+    const snapped = { x: center.x + dx, y: center.y + dy };
+    const c1 = { x: snapped.x + outerR * e1.outward.x, y: snapped.y + outerR * e1.outward.y };
+    const c2 = { x: snapped.x + outerR * e2.outward.x, y: snapped.y + outerR * e2.outward.y };
     const p1 = G.dot(G.sub(c1, e1.a), e1.dir);
     const p2 = G.dot(G.sub(c2, e2.a), e2.dir);
-    if (p1 < -halfW || p1 > e1.length + halfW || p2 < -halfW || p2 > e2.length + halfW) return null;
-    return { pos, contacts: [c1, c2] };
+    if (p1 < -lw || p1 > e1.length + lw || p2 < -lw || p2 > e2.length + lw) return null;
+    return { center: snapped, contacts: [c1, c2] };
   }
 
-  function solveCornerStepoverToSegment(baseNodes, nodeIndex, startPos, seg, targetSO, ctx, mirrorMap) {
-    let pos = { x: startPos.x, y: startPos.y };
-    const isCenterline = ctx.symmetry && mirrorMap && mirrorMap[nodeIndex] === nodeIndex;
-    let lastGuide = null;
-
-    for (let iter = 0; iter < 8; iter++) {
-      const cand = applyVertexMove(baseNodes, nodeIndex, pos, ctx.symmetry, mirrorMap);
-      const path = G.computeFilletedPath(cand, ctx.rMin, { clampForRender: true });
-      const corner = path.corners[nodeIndex];
-      if (!corner || corner.degenerate || corner.isStraight || !corner.center) return null;
-
-      const cp = G.closestPointOnSegment(corner.center, seg.a, seg.b);
-      if (cp.dist < 1e-5) return null;
-      const u = { x: (cp.x - corner.center.x) / cp.dist, y: (cp.y - corner.center.y) / cp.dist };
-      const angU = Math.atan2(u.y, u.x);
-      if (!G.isAngleInArc(angU, corner.startAngle, corner.sweep, 0.2)) return null;
-
-      const err = (cp.dist - corner.actualR) - targetSO;
-      lastGuide = {
-        from: { x: corner.center.x + corner.actualR * u.x, y: corner.center.y + corner.actualR * u.y },
-        to: { x: cp.x, y: cp.y },
-      };
-      if (Math.abs(err) < 1e-4) break;
-      if (isCenterline) {
-        if (Math.abs(u.y) < 0.2) return null;
-        pos = { x: 0, y: pos.y + (err / u.y) * 0.88 };
-      } else {
-        pos = { x: pos.x + err * u.x * 0.88, y: pos.y + err * u.y * 0.88 };
-      }
-    }
-    return lastGuide ? { pos, guide: lastGuide } : null;
-  }
-
-  function solveCornerStepoverToArc(baseNodes, nodeIndex, startPos, otherNodeIndex, targetSO, ctx, mirrorMap) {
-    let pos = { x: startPos.x, y: startPos.y };
-    const isCenterline = ctx.symmetry && mirrorMap && mirrorMap[nodeIndex] === nodeIndex;
-    let lastGuide = null;
-
-    for (let iter = 0; iter < 8; iter++) {
-      const cand = applyVertexMove(baseNodes, nodeIndex, pos, ctx.symmetry, mirrorMap);
-      const path = G.computeFilletedPath(cand, ctx.rMin, { clampForRender: true });
-      const cA = path.corners[nodeIndex];
-      const cB = path.corners[otherNodeIndex];
-      if (!cA || !cB || cA.degenerate || cB.degenerate || !cA.center || !cB.center) return null;
-
-      const dCenters = G.dist(cA.center, cB.center);
-      if (dCenters < 1e-4) return null;
-      const u = { x: (cB.center.x - cA.center.x) / dCenters, y: (cB.center.y - cA.center.y) / dCenters };
-      if (!G.isAngleInArc(Math.atan2(u.y, u.x), cA.startAngle, cA.sweep, 0.25) ||
-          !G.isAngleInArc(Math.atan2(-u.y, -u.x), cB.startAngle, cB.sweep, 0.25)) return null;
-
-      const err = (dCenters - cA.actualR - cB.actualR) - targetSO;
-      lastGuide = {
-        from: { x: cA.center.x + cA.actualR * u.x, y: cA.center.y + cA.actualR * u.y },
-        to: { x: cB.center.x - cB.actualR * u.x, y: cB.center.y - cB.actualR * u.y },
-      };
-      if (Math.abs(err) < 1e-4) break;
-      if (isCenterline) {
-        if (Math.abs(u.y) < 0.2) return null;
-        pos = { x: 0, y: pos.y + (err / u.y) * 0.85 };
-      } else {
-        const factor = (ctx.symmetry && mirrorMap && mirrorMap[nodeIndex] === otherNodeIndex) ? 0.45 : 0.85;
-        pos = { x: pos.x + err * u.x * factor, y: pos.y + err * u.y * factor };
-      }
-    }
-    return lastGuide ? { pos, guide: lastGuide } : null;
-  }
-
-  function computeVertexSnap(baseNodes, nodeIndex, rawPos, ctx, mirrorMap) {
+  function computeCircleSnap(baseNodes, nodeIndex, rawCenter, ctx, mirrorMap) {
     const snapDist = ctx.snapThresholdMm || 8.0;
     const isCenterline = ctx.symmetry && mirrorMap && mirrorMap[nodeIndex] === nodeIndex;
-    let candidatePos = isCenterline ? { x: 0, y: rawPos.y } : { x: rawPos.x, y: rawPos.y };
+    const candC = isCenterline ? { x: 0, y: rawCenter.y } : { x: rawCenter.x, y: rawCenter.y };
+    const R = effRadius(baseNodes[nodeIndex], ctx.rMin);
+    const outerR = R + ctx.lw / 2;
 
     const bestSnaps = [];
-    const addSnap = (priority, distErr, pos, snapInfo) => {
-      if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
-      if (G.dist(pos, candidatePos) > snapDist * 3.0) return;
-      bestSnaps.push({ priority, distErr, pos, snapInfo });
+    const addSnap = (priority, distErr, center, snapInfo) => {
+      if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.y)) return;
+      if (G.dist(center, candC) > snapDist * 2.5) return;
+      bestSnaps.push({ priority, distErr, center, snapInfo });
     };
 
-    // A. Rounded corner outer-bead flush to box walls
+    // A. Rounded corner outer bead flush to box wall(s)
     if (ctx.snapBox && ctx.designSpaceEdges && ctx.designSpaceEdges.length > 0) {
-      const probeNodes = applyVertexMove(baseNodes, nodeIndex, candidatePos, ctx.symmetry, mirrorMap);
-      const probePath = G.computeFilletedPath(probeNodes, ctx.rMin, { clampForRender: true });
-      const corner = probePath.corners[nodeIndex];
-      const halfW = ctx.lw / 2;
-
-      if (corner && !corner.degenerate) {
-        const nearWalls = [];
-        for (const edge of ctx.designSpaceEdges) {
-          let gap;
-          if (!corner.isStraight && corner.center) {
-            const angM = Math.atan2(edge.outward.y, edge.outward.x);
-            if (G.isAngleInArc(angM, corner.startAngle, corner.sweep, 0.2)) {
-              gap = G.dot(G.sub(corner.center, edge.a), edge.inward) - (corner.actualR + halfW);
-            } else {
-              gap = Math.min(
-                G.dot(G.sub(corner.tIn, edge.a), edge.inward) - halfW,
-                G.dot(G.sub(corner.tOut, edge.a), edge.inward) - halfW
-              );
-            }
-          } else {
-            gap = G.dot(G.sub(corner.vertex, edge.a), edge.inward) - halfW;
-          }
-          if (Math.abs(gap) <= snapDist * 1.45) nearWalls.push({ edge, absGap: Math.abs(gap) });
+      const nearWalls = [];
+      for (const edge of ctx.designSpaceEdges) {
+        const gap = G.dot(G.sub(candC, edge.a), edge.inward) - outerR;
+        if (Math.abs(gap) <= snapDist * 1.4) {
+          nearWalls.push({ edge, absGap: Math.abs(gap) });
         }
-        nearWalls.sort((a, b) => a.absGap - b.absGap);
+      }
+      nearWalls.sort((a, b) => a.absGap - b.absGap);
 
-        if (nearWalls.length >= 2 && !isCenterline) {
-          const twoRes = solveCornerFlushToTwoWalls(baseNodes, nodeIndex, candidatePos, nearWalls[0].edge, nearWalls[1].edge, ctx, mirrorMap);
-          if (twoRes && G.dist(twoRes.pos, candidatePos) <= snapDist * 2.2) {
-            addSnap(1, G.dist(twoRes.pos, candidatePos), twoRes.pos, {
-              type: 'box-corner', label: 'CORNER FLUSH TO BOX', contacts: twoRes.contacts,
-            });
-          }
+      if (nearWalls.length >= 2 && !isCenterline) {
+        const two = solveCircleFlushToTwoWalls(candC, R, nearWalls[0].edge, nearWalls[1].edge, ctx.lw);
+        if (two && G.dist(two.center, candC) <= snapDist * 2.0) {
+          addSnap(1, G.dist(two.center, candC), two.center, {
+            type: 'box-corner', label: 'CORNER FLUSH TO BOX', contacts: two.contacts,
+          });
         }
-        for (const nw of nearWalls.slice(0, 3)) {
-          const oneRes = solveCornerFlushToWall(baseNodes, nodeIndex, candidatePos, nw.edge, ctx, mirrorMap);
-          if (oneRes && G.dist(oneRes.pos, candidatePos) <= snapDist * 1.8) {
-            addSnap(2, G.dist(oneRes.pos, candidatePos), oneRes.pos, {
-              type: 'box-edge', label: 'ROUNDED EDGE FLUSH', contacts: [oneRes.contact], wallEdge: nw.edge,
-            });
-          }
+      }
+      for (const nw of nearWalls.slice(0, 3)) {
+        const one = solveCircleFlushToWall(candC, R, nw.edge, ctx.lw, isCenterline);
+        if (one && G.dist(one.center, candC) <= snapDist * 1.6) {
+          addSnap(2, G.dist(one.center, candC), one.center, {
+            type: 'box-edge', label: 'ROUNDED EDGE FLUSH', contacts: [one.contact], wallEdge: nw.edge,
+          });
         }
       }
     }
 
-    // B. Stepover snap (SO = stepoverFactor * Lw)
+    // B. Exact Stepover Snap (SO = stepoverFactor * Lw)
     if (ctx.snapStepover) {
       const targetSO = ctx.stepoverFactor * ctx.lw;
       const n = baseNodes.length;
-      const probeNodes = applyVertexMove(baseNodes, nodeIndex, candidatePos, ctx.symmetry, mirrorMap);
-      const probePath = G.computeFilletedPath(probeNodes, ctx.rMin, { clampForRender: true });
-      const corner = probePath.corners[nodeIndex];
+      const probeNodes = applyCircleMove(baseNodes, nodeIndex, candC, ctx.symmetry, mirrorMap, ctx.rMin);
+      const probePath = probeNodes ? G.computeFilletedPath(probeNodes, ctx.rMin, { clampForRender: true }) : null;
 
-      if (corner && !corner.degenerate && !corner.isStraight && corner.center) {
+      if (probePath) {
         const prevEdge = (nodeIndex - 1 + n) % n;
         const nextEdge = nodeIndex;
         const mirrorIdx = (ctx.symmetry && mirrorMap) ? mirrorMap[nodeIndex] : -1;
 
+        // B1. Circle to Non-Adjacent Straight Segment at exact distance R + SO
         for (const prim of probePath.primitives) {
           if (prim.type !== 'line') continue;
           if (prim.edgeIndex === prevEdge || prim.edgeIndex === nextEdge) continue;
-          const cp = G.closestPointOnSegment(corner.center, prim.a, prim.b);
-          if (Math.abs((cp.dist - corner.actualR) - targetSO) <= snapDist * 1.25) {
-            const res = solveCornerStepoverToSegment(baseNodes, nodeIndex, candidatePos, prim, targetSO, ctx, mirrorMap);
-            if (res && G.dist(res.pos, candidatePos) <= snapDist * 1.8) {
-              addSnap(3, G.dist(res.pos, candidatePos), res.pos, {
+          const cp = G.closestPointOnSegment(candC, prim.a, prim.b);
+          if (cp.dist < 1e-4) continue;
+          const clGap = cp.dist - R;
+          if (Math.abs(clGap - targetSO) <= snapDist * 1.25) {
+            const u = { x: (cp.x - candC.x) / cp.dist, y: (cp.y - candC.y) / cp.dist };
+            const err = clGap - targetSO;
+            const snapped = isCenterline
+              ? (Math.abs(u.y) > 0.2 ? { x: 0, y: candC.y + err / u.y } : null)
+              : { x: candC.x + err * u.x, y: candC.y + err * u.y };
+            if (snapped) {
+              addSnap(3, Math.abs(err), snapped, {
                 type: 'stepover-arc-seg',
                 label: `STEPOVER ${(ctx.stepoverFactor * 100).toFixed(0)}% (${targetSO.toFixed(1)} mm)`,
-                guide: res.guide,
+                guide: { from: { x: snapped.x + R * u.x, y: snapped.y + R * u.y }, to: { x: cp.x, y: cp.y } },
               });
             }
           }
         }
 
+        // B2. Circle to Non-Adjacent Circle back-to-back at exact distance R_i + R_j + SO
         for (let j = 0; j < n; j++) {
           if (j === nodeIndex) continue;
           const stepDiff = Math.min(Math.abs(j - nodeIndex), n - Math.abs(j - nodeIndex));
           if (stepDiff <= 1 && j !== mirrorIdx) continue;
-          const other = probePath.corners[j];
-          if (!other || other.degenerate || other.isStraight || !other.center) continue;
-          const clGap = G.dist(corner.center, other.center) - corner.actualR - other.actualR;
+          const other = probeNodes[j];
+          const rOther = effRadius(other, ctx.rMin);
+          const dC = Math.hypot(other.cx - candC.x, other.cy - candC.y);
+          if (dC < 1e-4) continue;
+          const clGap = dC - R - rOther;
           if (Math.abs(clGap - targetSO) <= snapDist * 1.25) {
-            const res = solveCornerStepoverToArc(baseNodes, nodeIndex, candidatePos, j, targetSO, ctx, mirrorMap);
-            if (res && G.dist(res.pos, candidatePos) <= snapDist * 1.8) {
-              addSnap(3, G.dist(res.pos, candidatePos), res.pos, {
+            const u = { x: (other.cx - candC.x) / dC, y: (other.cy - candC.y) / dC };
+            const err = clGap - targetSO;
+            const factor = (ctx.symmetry && mirrorIdx === j) ? 0.5 : 1.0;
+            const snapped = isCenterline
+              ? (Math.abs(u.y) > 0.2 ? { x: 0, y: candC.y + err / u.y } : null)
+              : { x: candC.x + err * u.x * factor, y: candC.y + err * u.y * factor };
+            if (snapped) {
+              addSnap(3, Math.abs(err), snapped, {
                 type: 'stepover-arc-arc',
                 label: `ARC STEPOVER (${targetSO.toFixed(1)} mm)`,
-                guide: res.guide,
+                guide: {
+                  from: { x: snapped.x + R * u.x, y: snapped.y + R * u.y },
+                  to: { x: other.cx - rOther * u.x, y: other.cy - rOther * u.y },
+                },
               });
             }
           }
@@ -790,80 +533,79 @@
       }
     }
 
-    // C. Axis & Neighbor Alignment
+    // C. Axis & Neighbor Circle Alignment
     if (ctx.snapAlign !== false && !isCenterline) {
       const n = baseNodes.length;
       const prev = baseNodes[(nodeIndex - 1 + n) % n];
       const next = baseNodes[(nodeIndex + 1) % n];
       const alignDist = snapDist * 0.65;
-      let sx = candidatePos.x, sy = candidatePos.y;
+      let sx = candC.x, sy = candC.y;
       let snappedX = false, snappedY = false;
-      const alignGuides = [];
+      const guides = [];
 
-      if (Math.abs(candidatePos.x) <= alignDist) {
+      if (Math.abs(candC.x) <= alignDist) {
         sx = 0; snappedX = true;
-        alignGuides.push({ a: { x: 0, y: candidatePos.y - 40 }, b: { x: 0, y: candidatePos.y + 40 } });
+        guides.push({ a: { x: 0, y: candC.y - 40 }, b: { x: 0, y: candC.y + 40 } });
       } else {
         for (const nb of [prev, next]) {
-          if (Math.abs(candidatePos.x - nb.x) <= alignDist) {
-            sx = nb.x; snappedX = true;
-            alignGuides.push({ a: nb, b: { x: sx, y: sy } });
+          if (Math.abs(candC.x - nb.cx) <= alignDist) {
+            sx = nb.cx; snappedX = true;
+            guides.push({ a: { x: nb.cx, y: nb.cy }, b: { x: sx, y: sy } });
             break;
           }
         }
       }
       for (const nb of [prev, next]) {
-        if (Math.abs(candidatePos.y - nb.y) <= alignDist) {
-          sy = nb.y; snappedY = true;
-          alignGuides.push({ a: nb, b: { x: sx, y: sy } });
+        if (Math.abs(candC.y - nb.cy) <= alignDist) {
+          sy = nb.cy; snappedY = true;
+          guides.push({ a: { x: nb.cx, y: nb.cy }, b: { x: sx, y: sy } });
           break;
         }
       }
       if (snappedX || snappedY) {
-        addSnap(5, G.dist({ x: sx, y: sy }, candidatePos), { x: sx, y: sy }, {
+        addSnap(5, G.dist({ x: sx, y: sy }, candC), { x: sx, y: sy }, {
           type: 'align',
           label: snappedX && snappedY ? 'ORTHO ALIGN' : (snappedX ? 'VERTICAL ALIGN' : 'HORIZONTAL ALIGN'),
-          guides: alignGuides,
+          guides,
         });
       }
     }
 
-    // D. Grid snap
+    // D. Grid Snap
     if (ctx.snapGrid && ctx.gridStepMm > 0) {
       const g = ctx.gridStepMm;
-      const gx = isCenterline ? 0 : Math.round(candidatePos.x / g) * g;
-      const gy = Math.round(candidatePos.y / g) * g;
-      addSnap(8, G.dist({ x: gx, y: gy }, candidatePos), { x: gx, y: gy }, { type: 'grid', label: `GRID ${g} mm` });
+      const gx = isCenterline ? 0 : Math.round(candC.x / g) * g;
+      const gy = Math.round(candC.y / g) * g;
+      addSnap(8, G.dist({ x: gx, y: gy }, candC), { x: gx, y: gy }, { type: 'grid', label: `GRID ${g} mm` });
     }
 
-    if (bestSnaps.length === 0) return { pos: candidatePos, snapInfo: null };
+    if (bestSnaps.length === 0) return { center: candC, snapInfo: null };
 
     bestSnaps.sort((a, b) => (a.priority !== b.priority) ? (a.priority - b.priority) : (a.distErr - b.distErr));
-    const loose = ctx.constraintMode === 'loose' || (!ctx.deadStopRadius && !ctx.deadStopBox);
+    const loose = ctx.looseMode || (!ctx.deadStopRadius && !ctx.deadStopBox);
 
     for (const s of bestSnaps) {
-      const candNodes = applyVertexMove(baseNodes, nodeIndex, s.pos, ctx.symmetry, mirrorMap);
-      if (loose || evaluateHardConstraints(candNodes, ctx).valid) {
-        return { pos: s.pos, snapInfo: s.snapInfo };
-      }
-      // If autoCurveEdges is ON, check if curving makes this snap valid!
-      if (ctx.autoCurveEdges) {
-        const n = baseNodes.length;
-        const ac = tryAutoCurveEdges(candNodes, [(nodeIndex - 1 + n) % n, nodeIndex], ctx, mirrorMap);
-        if (ac.valid) return { pos: s.pos, snapInfo: s.snapInfo };
+      const cand = applyCircleMove(baseNodes, nodeIndex, s.center, ctx.symmetry, mirrorMap, ctx.rMin);
+      if (!cand) continue;
+      if (loose || evaluateHardConstraints(cand, ctx).valid) {
+        return { center: s.center, snapInfo: s.snapInfo };
       }
     }
-
-    return { pos: candidatePos, snapInfo: null };
+    return { center: candC, snapInfo: null };
   }
 
   function computeSegmentSnap(baseNodes, edgeIndex, rawDelta, ctx, mirrorMap) {
     const snapDist = ctx.snapThresholdMm || 8.0;
     const n = baseNodes.length;
-    const iA = edgeIndex;
-    const iB = (edgeIndex + 1) % n;
+    const iA = edgeIndex, iB = (edgeIndex + 1) % n;
     const movedNodes = applySegmentMove(baseNodes, edgeIndex, rawDelta, ctx.symmetry, mirrorMap);
-    const a = movedNodes[iA], b = movedNodes[iB];
+    if (!movedNodes) return { delta: { x: 0, y: 0 }, snapInfo: null };
+
+    const movedPath = G.computeFilletedPath(movedNodes, ctx.rMin, { clampForRender: true });
+    const segPrim = movedPath.primitives.find(p => p.type === 'line' && p.edgeIndex === edgeIndex);
+    if (!segPrim) return { delta: rawDelta, snapInfo: null };
+
+    const a = segPrim.a, b = segPrim.b;
     const dir = G.normalize(G.sub(b, a));
     if (G.len(dir) < 1e-4) return { delta: rawDelta, snapInfo: null };
     const normal = { x: -dir.y, y: dir.x };
@@ -872,7 +614,7 @@
 
     if (ctx.snapBox && ctx.designSpaceEdges) {
       for (const wall of ctx.designSpaceEdges) {
-        if (Math.abs(G.dot(dir, wall.dir)) > 0.995) {
+        if (Math.abs(G.dot(dir, wall.dir)) > 0.992) {
           const gap = G.dot(G.sub(a, wall.a), wall.inward) - halfW;
           if (Math.abs(gap) <= snapDist * 1.4) {
             const shift = G.scale(wall.outward, gap);
@@ -894,20 +636,19 @@
 
     if (ctx.snapStepover) {
       const targetSO = ctx.stepoverFactor * ctx.lw;
-      for (let j = 0; j < n; j++) {
-        if (j === edgeIndex) continue;
-        const jNext = (j + 1) % n;
+      for (const other of movedPath.primitives) {
+        if (other.type !== 'line' || other.edgeIndex === edgeIndex) continue;
+        const j = other.edgeIndex, jNext = (j + 1) % n;
         if (j === iB || jNext === iA) continue;
-        const c = movedNodes[j], d = movedNodes[jNext];
-        const dir2 = G.normalize(G.sub(d, c));
+        const dir2 = G.normalize(G.sub(other.b, other.a));
         if (Math.abs(G.dot(dir, dir2)) > 0.98) {
-          const signedPerp = G.dot(G.sub(a, c), normal);
+          const signedPerp = G.dot(G.sub(a, other.a), normal);
           const absPerp = Math.abs(signedPerp);
           if (Math.abs(absPerp - targetSO) <= snapDist * 1.2) {
             const sign = signedPerp >= 0 ? 1 : -1;
             const shift = G.scale(normal, sign * targetSO - signedPerp);
             const midA = { x: (a.x + b.x) * 0.5 + shift.x, y: (a.y + b.y) * 0.5 + shift.y };
-            const cp = G.closestPointOnSegment(midA, c, d);
+            const cp = G.closestPointOnSegment(midA, other.a, other.b);
             candidates.push({
               priority: 2, err: Math.abs(absPerp - targetSO), delta: G.add(rawDelta, shift),
               snapInfo: {
@@ -922,10 +663,10 @@
     }
 
     candidates.sort((u, v) => (u.priority !== v.priority) ? (u.priority - v.priority) : (u.err - v.err));
-    const loose = ctx.constraintMode === 'loose' || (!ctx.deadStopRadius && !ctx.deadStopBox);
+    const loose = ctx.looseMode || (!ctx.deadStopRadius && !ctx.deadStopBox);
     for (const c of candidates) {
       const candNodes = applySegmentMove(baseNodes, edgeIndex, c.delta, ctx.symmetry, mirrorMap);
-      if (loose || evaluateHardConstraints(candNodes, ctx).valid) {
+      if (candNodes && (loose || evaluateHardConstraints(candNodes, ctx).valid)) {
         return { delta: c.delta, snapInfo: c.snapInfo };
       }
     }
@@ -933,162 +674,91 @@
   }
 
   // =========================================================================
-  // 5. UNIFIED DRAG SOLVERS (ON-CURVE STICKY + DEAD STOP / AUTO-CURVE / LOOSE)
+  // 4. HARD DEAD-STOP & LOOSE DRAG SOLVER (RESPECTING LOCKED NODES!)
   // =========================================================================
 
   /**
-   * Solve a corner drag (either ON-CURVE sticky handle or direct virtual vertex):
-   * - Supports `constraintMode`: 'dead_stop' | 'auto_curve' | 'loose'
-   * - Supports `autoCurveEdges`: straight edges tend to stay straight, curving automatically only when needed!
+   * Drag corner circle `nodeIndex` to desired circle center `rawTargetCenter`.
+   * Because the user drags the ON-CURVE point by (dx, dy), `rawTargetCenter = origCenter + (dx, dy)`.
+   * All OTHER corners' circles stay 100% FIXED where snapped/locked!
    */
-  function solveVertexDrag(nodesOld, nodeIndex, rawTargetPos, ctx, mirrorMap) {
-    const n = nodesOld.length;
-    const affectedEdges = [(nodeIndex - 1 + n) % n, nodeIndex];
-    const mode = ctx.constraintMode || (ctx.deadStopRadius || ctx.deadStopBox ? 'dead_stop' : 'loose');
-    const useOnCurve = !!ctx.onCurveHandles;
-    const origPath = G.computeFilletedPath(nodesOld, ctx.rMin, { clampForRender: true });
-    const origCurvePts = origPath.corners.map(c => c.curvePt || c.vertex);
-
-    // Build candidate node list for a target drag position
-    const buildCandAt = (pos, skipSticky) => {
-      if (!useOnCurve || skipSticky) {
-        return applyVertexMove(nodesOld, nodeIndex, pos, ctx.symmetry, mirrorMap);
-      }
-      return applyOnCurveCornerMove(nodesOld, origCurvePts, nodeIndex, pos, ctx, mirrorMap);
-    };
-
-    // Map drag target to virtual space for snap probing
-    let probeTarget = rawTargetPos;
-    if (useOnCurve) {
-      const initCand = buildCandAt(rawTargetPos, false);
-      probeTarget = { x: initCand[nodeIndex].x, y: initCand[nodeIndex].y };
-    }
-
-    // 1. Smart snapping (Box Flush, Stepover SO, Ortho Align, Grid)
-    const snapped = computeVertexSnap(nodesOld, nodeIndex, probeTarget, ctx, mirrorMap);
-    const snapActive = !!snapped.snapInfo;
-
-    let directNodes;
-    if (snapActive) {
-      // Snap solved exact virtual corner for box/stepover tangency; keep stationary neighbors sticky if onCurveHandles!
-      const rawSnapNodes = applyVertexMove(nodesOld, nodeIndex, snapped.pos, ctx.symmetry, mirrorMap);
-      if (useOnCurve) {
-        const spPath = G.computeFilletedPath(rawSnapNodes, ctx.rMin, { clampForRender: true });
-        const snapCurvePt = spPath.corners[nodeIndex] ? spPath.corners[nodeIndex].curvePt : snapped.pos;
-        const stickyCand = applyOnCurveCornerMove(nodesOld, origCurvePts, nodeIndex, snapCurvePt, ctx, mirrorMap);
-        directNodes = (mode === 'loose' || evaluateHardConstraints(stickyCand, ctx).valid) ? stickyCand : rawSnapNodes;
-      } else {
-        directNodes = rawSnapNodes;
-      }
-    } else {
-      directNodes = buildCandAt(rawTargetPos, false);
-    }
-
-    // Effective evaluation helper (includes Auto-Curve relaxation!)
-    const evalWithAutoCurve = (cand) => {
-      if (ctx.autoCurveEdges || mode === 'auto_curve') {
-        const ac = tryAutoCurveEdges(cand, affectedEdges, { ...ctx, autoCurveEdges: true }, mirrorMap);
-        return { nodes: ac.nodes, valid: ac.valid, autoCurved: ac.curved, check: ac.check };
-      }
-      const chk = evaluateHardConstraints(cand, ctx);
-      return { nodes: cand, valid: chk.valid, autoCurved: false, check: chk };
-    };
-
-    // LOOSE mode: allow freely (still applying auto-curve if toggled ON!)
-    if (mode === 'loose') {
-      const res = evalWithAutoCurve(directNodes);
+  function solveVertexDrag(nodesOld, nodeIndex, rawTargetCenter, ctx, mirrorMap) {
+    // Respect locked nodes!
+    const m = ctx.symmetry && mirrorMap ? mirrorMap[nodeIndex] : -1;
+    if (nodesOld[nodeIndex].locked || (ctx.symmetry && m >= 0 && nodesOld[m].locked)) {
       return {
-        nodes: res.nodes,
-        hitStop: false,
-        autoCurved: res.autoCurved,
-        stopReason: res.valid ? null : res.check.reason,
-        snapInfo: snapped.snapInfo,
-        path: G.computeFilletedPath(res.nodes, ctx.rMin, { clampForRender: true }),
+        nodes: nodesOld,
+        hitStop: true,
+        stopReason: 'locked',
+        stopDetail: 'Corner is locked (press L or click Unlock to move)',
+        snapInfo: null,
+        path: G.computeFilletedPath(nodesOld, ctx.rMin, { clampForRender: true }),
       };
     }
 
-    // Try direct target first (with Auto-Curve if enabled)
-    const directRes = evalWithAutoCurve(directNodes);
-    if (directRes.valid) {
-      return {
-        nodes: directRes.nodes,
-        hitStop: false,
-        autoCurved: directRes.autoCurved,
-        stopReason: null,
-        snapInfo: snapped.snapInfo,
-        path: directRes.check.path,
-      };
-    }
+    const snapped = computeCircleSnap(nodesOld, nodeIndex, rawTargetCenter, ctx, mirrorMap);
+    const desiredCenter = snapped.center;
+    const directNodes = applyCircleMove(nodesOld, nodeIndex, desiredCenter, ctx.symmetry, mirrorMap, ctx.rMin);
 
-    // If starting from an already-invalid configuration, let the user move freely to repair it!
-    const startCheck = evaluateHardConstraints(nodesOld, ctx);
-    if (!startCheck.valid) {
+    if (ctx.looseMode || (!ctx.deadStopRadius && !ctx.deadStopBox)) {
       return {
         nodes: directNodes,
-        hitStop: true,
-        autoCurved: false,
-        stopReason: directRes.check.reason,
-        stopDetail: directRes.check.detail,
+        hitStop: false,
+        stopReason: null,
         snapInfo: snapped.snapInfo,
         path: G.computeFilletedPath(directNodes, ctx.rMin, { clampForRender: true }),
       };
     }
 
-    // AUTO-CURVE ALTERNATIVE TO DEAD STOP:
-    // If straight + edge curving couldn't resolve a min_radius limit, gently flex the immediate neighbor(s)
-    // away just enough so the dragged corner reaches the target while keeping r >= r_min and inside box!
-    if (mode === 'auto_curve' && directRes.check.reason === 'min_radius') {
-      const flexed = tryFlexNeighborsForRadius(directNodes, nodeIndex, ctx, mirrorMap);
-      if (flexed) {
-        return {
-          nodes: flexed.nodes,
-          hitStop: false,
-          autoCurved: true,
-          stopReason: null,
-          snapInfo: snapped.snapInfo,
-          path: flexed.path,
-        };
-      }
+    const directCheck = evaluateHardConstraints(directNodes, ctx);
+    if (directCheck.valid) {
+      return {
+        nodes: directNodes,
+        hitStop: false,
+        stopReason: null,
+        snapInfo: snapped.snapInfo,
+        path: directCheck.path,
+      };
     }
 
-    // DEAD STOP (or Box Boundary Stop in Auto-Curve mode):
-    // Binary search along startPos -> desiredPos + smooth constraint-boundary sliding!
-    const startPos = useOnCurve
-      ? { x: origCurvePts[nodeIndex].x, y: origCurvePts[nodeIndex].y }
-      : { x: nodesOld[nodeIndex].x, y: nodesOld[nodeIndex].y };
-    const desiredPos = useOnCurve
-      ? (snapActive ? (G.computeFilletedPath(directNodes, ctx.rMin, { clampForRender: true }).corners[nodeIndex].curvePt) : rawTargetPos)
-      : snapped.pos;
+    // If starting state is already invalid, let user move freely to fix it
+    const startCheck = evaluateHardConstraints(nodesOld, ctx);
+    if (!startCheck.valid) {
+      return {
+        nodes: directNodes,
+        hitStop: true,
+        stopReason: directCheck.reason,
+        stopDetail: directCheck.detail,
+        snapInfo: snapped.snapInfo,
+        path: G.computeFilletedPath(directNodes, ctx.rMin, { clampForRender: true }),
+      };
+    }
 
+    // Binary search along startCenter -> desiredCenter (22 iterations)
+    const startCenter = { x: nodesOld[nodeIndex].cx, y: nodesOld[nodeIndex].cy };
     let lo = 0.0, hi = 1.0;
     let bestNodes = nodesOld;
-    let bestPos = startPos;
-    let bestAutoCurved = false;
-    let stopReason = directRes.check.reason;
-    let stopDetail = directRes.check.detail;
+    let bestCenter = startCenter;
+    let stopReason = directCheck.reason;
+    let stopDetail = directCheck.detail;
 
-    for (let iter = 0; iter < 20; iter++) {
+    for (let iter = 0; iter < 22; iter++) {
       const mid = (lo + hi) * 0.5;
-      const pMid = {
-        x: startPos.x + (desiredPos.x - startPos.x) * mid,
-        y: startPos.y + (desiredPos.y - startPos.y) * mid,
+      const cMid = {
+        x: startCenter.x + (desiredCenter.x - startCenter.x) * mid,
+        y: startCenter.y + (desiredCenter.y - startCenter.y) * mid,
       };
-      const cand = buildCandAt(pMid, false);
-      const r = evalWithAutoCurve(cand);
-      if (r.valid) {
-        lo = mid;
-        bestNodes = r.nodes;
-        bestPos = pMid;
-        bestAutoCurved = r.autoCurved;
+      const cand = applyCircleMove(nodesOld, nodeIndex, cMid, ctx.symmetry, mirrorMap, ctx.rMin);
+      const chk = evaluateHardConstraints(cand, ctx);
+      if (chk.valid) {
+        lo = mid; bestNodes = cand; bestCenter = cMid;
       } else {
-        hi = mid;
-        stopReason = r.check.reason;
-        stopDetail = r.check.detail;
+        hi = mid; stopReason = chk.reason; stopDetail = chk.detail;
       }
     }
 
-    // Smooth Constraint-Boundary Sliding along X, Y, ±45°, and custom wall tangents
-    const rem = G.sub(desiredPos, bestPos);
+    // Smooth constraint-boundary sliding along X, Y, ±45°, and custom trapezoid wall tangents
+    const rem = G.sub(desiredCenter, bestCenter);
     if (G.len(rem) > 0.05) {
       const slideDirs = [
         { x: 1, y: 0 }, { x: 0, y: 1 },
@@ -1100,47 +770,29 @@
           if (Math.abs(e.dir.x) > 0.05 && Math.abs(e.dir.y) > 0.05) slideDirs.push(e.dir);
         }
       }
-
-      let slidBestPos = bestPos;
-      let slidBestNodes = bestNodes;
-      let slidBestDist = G.dist(bestPos, desiredPos);
-
+      let slidBestC = bestCenter, slidBestNodes = bestNodes, slidBestDist = G.dist(bestCenter, desiredCenter);
       for (const d of slideDirs) {
         const proj = G.dot(rem, d);
         if (Math.abs(proj) < 0.05) continue;
-        const slideTarget = G.add(bestPos, G.scale(d, proj));
-
-        let sLo = 0.0, sHi = 1.0;
-        let sNodes = bestNodes, sPos = bestPos;
-        for (let iter = 0; iter < 14; iter++) {
+        const slideTgt = G.add(bestCenter, G.scale(d, proj));
+        let sLo = 0, sHi = 1, sNodes = bestNodes, sC = bestCenter;
+        for (let iter = 0; iter < 15; iter++) {
           const sm = (sLo + sHi) * 0.5;
-          const sp = {
-            x: bestPos.x + (slideTarget.x - bestPos.x) * sm,
-            y: bestPos.y + (slideTarget.y - bestPos.y) * sm,
-          };
-          const cand = buildCandAt(sp, false);
-          const r = evalWithAutoCurve(cand);
-          if (r.valid) {
-            sLo = sm; sNodes = r.nodes; sPos = sp; bestAutoCurved = r.autoCurved;
-          } else {
-            sHi = sm;
-          }
+          const sc = { x: bestCenter.x + (slideTgt.x - bestCenter.x) * sm, y: bestCenter.y + (slideTgt.y - bestCenter.y) * sm };
+          const cand = applyCircleMove(nodesOld, nodeIndex, sc, ctx.symmetry, mirrorMap, ctx.rMin);
+          if (evaluateHardConstraints(cand, ctx).valid) { sLo = sm; sNodes = cand; sC = sc; }
+          else sHi = sm;
         }
-        const dToDesired = G.dist(sPos, desiredPos);
-        if (dToDesired < slidBestDist - 1e-3) {
-          slidBestDist = dToDesired;
-          slidBestPos = sPos;
-          slidBestNodes = sNodes;
-        }
+        const dTo = G.dist(sC, desiredCenter);
+        if (dTo < slidBestDist - 1e-3) { slidBestDist = dTo; slidBestC = sC; slidBestNodes = sNodes; }
       }
-      bestPos = slidBestPos;
+      bestCenter = slidBestC;
       bestNodes = slidBestNodes;
     }
 
     return {
       nodes: bestNodes,
       hitStop: true,
-      autoCurved: bestAutoCurved,
       stopReason,
       stopDetail,
       snapInfo: null,
@@ -1148,53 +800,26 @@
     };
   }
 
-  /**
-   * Auto-Curve helper: when dragging corner `nodeIndex` hits `min_radius` even after curving edges,
-   * gently flex immediate neighbor(s) away along the overloaded edge so the drag keeps flowing smoothly!
-   */
-  function tryFlexNeighborsForRadius(candNodes, nodeIndex, ctx, mirrorMap) {
-    const n = candNodes.length;
-    const strictCtx = { ...ctx, deadStopRadius: true, deadStopBox: true, deadStopSelfCross: true };
-    let work = cloneNodes(candNodes);
-
-    for (let step = 0; step < 12; step++) {
-      const path = G.computeFilletedPath(work, ctx.rMin, { clampForRender: false });
-      if (path.valid && evaluateHardConstraints(work, strictCtx).valid) {
-        return { nodes: work, path };
-      }
-      // Push endpoints of any overloaded edge apart (keeping dragged node fixed!)
-      let moved = false;
-      for (const v of path.violations) {
-        if (v.type !== 'min_radius_overflow') continue;
-        const ei = v.edgeIndex;
-        const iA = ei, iB = (ei + 1) % n;
-        const overflow = Math.max(1.0, (v.required - v.available) * 0.65);
-        const dir = G.normalize(G.sub(work[iB], work[iA]));
-        if (G.len(dir) < 1e-4) continue;
-        const pushIdx = (iA === nodeIndex) ? iB : iA;
-        const sign = (pushIdx === iB) ? 1 : -1;
-        const target = G.add(work[pushIdx], G.scale(dir, sign * overflow));
-        work = applyVertexMove(work, pushIdx, target, ctx.symmetry, mirrorMap);
-        moved = true;
-      }
-      if (!moved) break;
-      // Also test if auto-curving makes the flexed state valid sooner!
-      const ac = tryAutoCurveEdges(work, [(nodeIndex - 1 + n) % n, nodeIndex], { ...ctx, autoCurveEdges: true }, mirrorMap);
-      if (ac.valid) return { nodes: ac.nodes, path: ac.check.path };
-    }
-    return null;
-  }
-
   function solveSegmentDrag(nodesOld, edgeIndex, rawDelta, ctx, mirrorMap) {
-    const mode = ctx.constraintMode || (ctx.deadStopRadius || ctx.deadStopBox ? 'dead_stop' : 'loose');
+    const testUnlock = applySegmentMove(nodesOld, edgeIndex, { x: 0, y: 0 }, ctx.symmetry, mirrorMap);
+    if (!testUnlock) {
+      return {
+        nodes: nodesOld,
+        hitStop: true,
+        stopReason: 'locked',
+        stopDetail: 'Segment touches a locked corner',
+        snapInfo: null,
+        path: G.computeFilletedPath(nodesOld, ctx.rMin, { clampForRender: true }),
+      };
+    }
+
     const snapped = computeSegmentSnap(nodesOld, edgeIndex, rawDelta, ctx, mirrorMap);
     const desiredDelta = snapped.delta;
     const directNodes = applySegmentMove(nodesOld, edgeIndex, desiredDelta, ctx.symmetry, mirrorMap);
 
-    if (mode === 'loose') {
+    if (ctx.looseMode || (!ctx.deadStopRadius && !ctx.deadStopBox)) {
       return {
-        nodes: directNodes, hitStop: false, stopReason: null,
-        snapInfo: snapped.snapInfo,
+        nodes: directNodes, hitStop: false, stopReason: null, snapInfo: snapped.snapInfo,
         path: G.computeFilletedPath(directNodes, ctx.rMin, { clampForRender: true }),
       };
     }
@@ -1216,11 +841,8 @@
       };
     }
 
-    let lo = 0, hi = 1;
-    let bestNodes = nodesOld;
-    let bestDelta = { x: 0, y: 0 };
+    let lo = 0, hi = 1, bestNodes = nodesOld, bestDelta = { x: 0, y: 0 };
     let stopReason = directCheck.reason, stopDetail = directCheck.detail;
-
     for (let iter = 0; iter < 18; iter++) {
       const mid = (lo + hi) * 0.5;
       const dMid = { x: desiredDelta.x * mid, y: desiredDelta.y * mid };
@@ -1250,13 +872,9 @@
   }
 
   // =========================================================================
-  // 6. FREEHAND SKETCH SIMPLIFIER & "FIT TO REQUIREMENTS" SOLVER
-  //    (Includes adding shorter bevel lines at tight/acute corners!)
+  // 5. FREEHAND SKETCH TO CLOSEST FIT & "FIT TO RULES" (WITH AUTO-ADDED NODES!)
   // =========================================================================
 
-  /**
-   * Ramer-Douglas-Peucker simplification for a freehand polyline.
-   */
   function rdpSimplify(pts, epsilon) {
     if (pts.length <= 2) return pts.slice();
     let maxD = 0, idx = 0;
@@ -1273,20 +891,37 @@
     return [a, b];
   }
 
-  /**
-   * Convert a raw freehand stroke into a clean closed loop and fit it to all requirements!
-   */
+  function projectPointInsideDesignSpace(p, dsPoly, dsEdges, margin) {
+    const inside = G.pointInPolygon(p, dsPoly);
+    const sd = G.signedDistanceToPolygon(p, dsPoly);
+    if (inside && sd >= margin) return { x: p.x, y: p.y };
+
+    let bestCp = null, bestEdge = null, bestD = Infinity;
+    for (const e of dsEdges) {
+      const cp = G.closestPointOnSegment(p, e.a, e.b);
+      if (cp.dist < bestD) { bestD = cp.dist; bestCp = cp; bestEdge = e; }
+    }
+    if (!bestCp || !bestEdge) return { x: 0, y: 50 };
+
+    const cand = { x: bestCp.x + bestEdge.inward.x * margin, y: bestCp.y + bestEdge.inward.y * margin };
+    if (G.pointInPolygon(cand, dsPoly) && G.signedDistanceToPolygon(cand, dsPoly) >= margin * 0.85) {
+      return cand;
+    }
+    const center = { x: 0, y: 55 };
+    const toC = G.normalize(G.sub(center, bestCp));
+    for (let s = margin; s <= margin * 6; s += margin * 0.4) {
+      const c2 = G.add(bestCp, G.scale(toC, s));
+      if (G.pointInPolygon(c2, dsPoly) && G.signedDistanceToPolygon(c2, dsPoly) >= margin * 0.9) return c2;
+    }
+    return cand;
+  }
+
   function fitFreehandToClosestDesign(rawPts, ctx) {
     if (!rawPts || rawPts.length < 3) return null;
-
-    // 1. Resample & simplify via RDP
     const eps = Math.max(5.5, ctx.lw * 0.65);
     let simp = rdpSimplify(rawPts, eps);
-    if (simp.length > 2 && G.dist(simp[0], simp[simp.length - 1]) < Math.max(15, ctx.lw * 1.5)) {
-      simp.pop();
-    }
+    if (simp.length > 2 && G.dist(simp[0], simp[simp.length - 1]) < Math.max(15, ctx.lw * 1.5)) simp.pop();
 
-    // 2. If Symmetry X is ON and the user drew mostly on one side, mirror cleanly across X = 0!
     if (ctx.symmetry) {
       const allLeft = simp.every(p => p.x <= ctx.lw * 1.5);
       const allRight = simp.every(p => p.x >= -ctx.lw * 1.5);
@@ -1298,227 +933,147 @@
           if (Math.abs(half[i].x) > 0.5) mirrored.push({ x: -half[i].x, y: half[i].y });
         }
         simp = mirrored;
-      } else {
-        simp = enforceXSymmetry(simp, 'left');
       }
     }
 
-    if (simp.length < 3) return null;
-
-    // 3. Remove consecutive near-duplicates
     const clean = [];
     for (const p of simp) {
-      if (clean.length === 0 || G.dist(clean[clean.length - 1], p) > ctx.lw * 0.5) {
-        clean.push({ x: p.x, y: p.y });
-      }
+      if (clean.length === 0 || G.dist(clean[clean.length - 1], p) > ctx.lw * 0.6) clean.push({ x: p.x, y: p.y });
     }
-    if (clean.length > 2 && G.dist(clean[0], clean[clean.length - 1]) <= ctx.lw * 0.5) clean.pop();
+    if (clean.length > 2 && G.dist(clean[0], clean[clean.length - 1]) <= ctx.lw * 0.6) clean.pop();
     if (clean.length < 3) return null;
 
-    return fitDesignToRequirements(clean, ctx);
+    let cNodes = G.polygonToCircleNodes(clean, ctx.rMin);
+    if (ctx.symmetry) cNodes = enforceXSymmetry(cNodes, 'left', ctx.rMin);
+    return fitDesignToRequirements(cNodes, ctx);
   }
 
   /**
-   * Project a point `p` strictly inside the non-convex design space polygon with inset `margin`.
+   * Snap any rough / loose / invalid closed loop to the NEAREST valid design:
+   * - Respects all LOCKED corners (locked corners NEVER move!)
+   * - Projects unlocked corner circles strictly inside design space (clearance = R + Lw/2)
+   * - AUTO-INSERTS helper nodes & lines wherever a straight segment clips a reflex box corner (like trapezoid shelf!)
+   * - Separates conflicting circles where D < |deltaR| or excessive wrap (>320°)
+   * - Snaps near-wall unlocked rounded corners flush to the design space box!
    */
-  function projectPointInsideDesignSpace(p, dsPoly, dsEdges, margin) {
-    const inside = G.pointInPolygon(p, dsPoly);
-    const sd = G.signedDistanceToPolygon(p, dsPoly);
-    if (inside && sd >= margin) return { x: p.x, y: p.y };
-
-    // Find closest point on boundary and move inward by `margin`
-    let bestCp = null, bestEdge = null, bestD = Infinity;
-    for (const e of dsEdges) {
-      const cp = G.closestPointOnSegment(p, e.a, e.b);
-      if (cp.dist < bestD) { bestD = cp.dist; bestCp = cp; bestEdge = e; }
-    }
-    if (!bestCp || !bestEdge) return { x: 0, y: 50 };
-
-    // Move from closest boundary point inward along edge normal
-    let cand = { x: bestCp.x + bestEdge.inward.x * margin, y: bestCp.y + bestEdge.inward.y * margin };
-    if (G.pointInPolygon(cand, dsPoly) && G.signedDistanceToPolygon(cand, dsPoly) >= margin * 0.85) {
-      return cand;
-    }
-    // Fallback near a corner: pull slightly toward polygon interior centroid (0, 50)
-    const center = { x: 0, y: 50 };
-    const toC = G.normalize(G.sub(center, bestCp));
-    for (let s = margin; s <= margin * 5; s += margin * 0.5) {
-      const c2 = G.add(bestCp, G.scale(toC, s));
-      if (G.pointInPolygon(c2, dsPoly) && G.signedDistanceToPolygon(c2, dsPoly) >= margin * 0.9) {
-        return c2;
-      }
-    }
-    return cand;
-  }
-
-  /**
-   * Untangle self-crossing polygon edges via 2-opt reversal.
-   */
-  function untanglePolygon(nodes) {
-    const pts = cloneNodes(nodes);
-    const n = pts.length;
-    if (n < 4) return pts;
-    for (let pass = 0; pass < 10; pass++) {
-      let swapped = false;
-      for (let i = 0; i < n; i++) {
-        const i2 = (i + 1) % n;
-        for (let j = i + 2; j < n; j++) {
-          if (i === 0 && j === n - 1) continue;
-          const j2 = (j + 1) % n;
-          if (G.segmentsIntersectProper(pts[i], pts[i2], pts[j], pts[j2], 1e-5)) {
-            // Reverse slice [i2 .. j]
-            let a = i2, b = j;
-            while (a < b) {
-              const tmp = pts[a]; pts[a] = pts[b]; pts[b] = tmp;
-              a++; b--;
-            }
-            swapped = true;
-          }
-        }
-      }
-      if (!swapped) break;
-    }
-    return pts;
-  }
-
-  /**
-   * "Snap to Nearest Valid Design" / Fit-to-Requirements Solver:
-   * Repairs ANY rough, loose, or invalid closed loop into the closest valid LFAM bridge:
-   * 1. Untangles self-crossings
-   * 2. Projects protruding vertices/beads inside the design space (with Lw/2 clearance)
-   * 3. Adds shorter bevel lines at overly sharp/acute corners so r_min fits cleanly!
-   * 4. Smooths/relaxes any remaining short edges or bends
-   * 5. Re-enforces X-symmetry if enabled
-   */
-  function fitDesignToRequirements(inputNodes, ctx) {
+  function fitDesignToRequirements(rawNodes, ctx) {
     const dsPoly = ctx.designSpacePoly;
     const dsEdges = ctx.designSpaceEdges;
-    const margin = ctx.lw * 0.5 + 0.6;
     const rMin = ctx.rMin;
+    const halfW = ctx.lw / 2;
 
-    let nodes = cloneNodes(inputNodes);
-    // Clear bends initially so we start from crisp segments
-    for (const nd of nodes) delete nd.bend;
+    let nodes = cloneNodes(G.normalizeToCircleNodes(rawNodes, rMin));
+    let nodesAdded = 0;
+    let movedCount = 0;
 
-    let bevelsAdded = 0;
-    let clampedCount = 0;
-
-    // 1. Untangle any self-crossings
-    nodes = untanglePolygon(nodes);
-
-    // 2. Clamp vertices inside design space with bead margin
+    // 1. Project every UNLOCKED circle center inside design space with margin R + Lw/2 + 0.3
     for (let i = 0; i < nodes.length; i++) {
-      const p = nodes[i];
-      const clamped = projectPointInsideDesignSpace(p, dsPoly, dsEdges, margin);
-      if (G.dist(p, clamped) > 0.1) clampedCount++;
-      nodes[i].x = clamped.x;
-      nodes[i].y = clamped.y;
+      if (nodes[i].locked) continue;
+      const R = effRadius(nodes[i], rMin);
+      const reqMargin = R + halfW + 0.25;
+      const p = { x: nodes[i].cx, y: nodes[i].cy };
+      const proj = projectPointInsideDesignSpace(p, dsPoly, dsEdges, reqMargin);
+      if (G.dist(p, proj) > 0.1) movedCount++;
+      nodes[i].cx = proj.x;
+      nodes[i].cy = proj.y;
     }
 
-    // 3. Add shorter bevel lines at overly acute corners (< 65 deg) so r_min fits without huge setbacks!
-    const beveled = [];
-    const n0 = nodes.length;
-    for (let i = 0; i < n0; i++) {
-      const prev = nodes[(i - 1 + n0) % n0];
-      const curr = nodes[i];
-      const next = nodes[(i + 1) % n0];
-      const vIn = G.sub(prev, curr), vOut = G.sub(next, curr);
-      const lIn = G.len(vIn), lOut = G.len(vOut);
-      if (lIn < 1e-3 || lOut < 1e-3) continue;
-      const uIn = G.scale(vIn, 1 / lIn), uOut = G.scale(vOut, 1 / lOut);
-      const theta = Math.acos(G.clamp(G.dot(uIn, uOut), -1, 1));
+    // 2. Auto-insert helper corner nodes wherever a straight bitangent clips a reflex corner / exits box!
+    for (let addPass = 0; addPass < 4; addPass++) {
+      const path = G.computeFilletedPath(nodes, rMin, { clampForRender: true });
+      const box = G.checkPathInsideDesignSpace(path, dsPoly, ctx.lw, 0.05);
+      if (box.inside) break;
 
-      if (theta < (65 * Math.PI / 180) && lIn > rMin * 1.4 && lOut > rMin * 1.4) {
-        // Replace sharp spike with a short bevel line segment!
-        const setback = Math.min(rMin * 1.25, lIn * 0.30, lOut * 0.30);
-        beveled.push({ x: curr.x + uIn.x * setback, y: curr.y + uIn.y * setback });
-        beveled.push({ x: curr.x + uOut.x * setback, y: curr.y + uOut.y * setback });
-        bevelsAdded++;
-      } else {
-        beveled.push({ x: curr.x, y: curr.y, ...(curr.radius ? { radius: curr.radius } : {}) });
-      }
-    }
-    if (beveled.length >= 3) nodes = beveled;
+      const badLine = box.violatingPrimitives.find(v => v.prim.type === 'line');
+      if (!badLine) break;
+      const ei = badLine.prim.edgeIndex;
+      const mid = { x: (badLine.prim.a.x + badLine.prim.b.x) * 0.5, y: (badLine.prim.a.y + badLine.prim.b.y) * 0.5 };
+      const safeMid = projectPointInsideDesignSpace(mid, dsPoly, dsEdges, rMin + halfW + 1.2);
 
-    // 4. Iterative constraint-projection loop: resolve r_min edge overflows & box boundary clearance
-    for (let iter = 0; iter < 18; iter++) {
-      const path = G.computeFilletedPath(nodes, rMin, { clampForRender: false });
-      const box = G.checkPathInsideDesignSpace(path, dsPoly, ctx.lw, 0.04);
+      // Determine turn sign for newly inserted helper corner
+      const iA = ei, iB = (ei + 1) % nodes.length;
+      const cr = (safeMid.x - nodes[iA].cx) * (nodes[iB].cy - safeMid.y) - (safeMid.y - nodes[iA].cy) * (nodes[iB].cx - safeMid.x);
+      const newCorner = { cx: safeMid.x, cy: safeMid.y, turn: cr >= 0 ? 1 : -1 };
 
-      if (path.valid && box.inside && !G.hasCenterlineSelfIntersection(path)) {
-        break;
-      }
-
-      // 4a. Collapse very short redundant edges causing overflow if removing doesn't ruin shape
-      let collapsed = false;
-      if (!path.valid && nodes.length > 4) {
-        for (const v of path.violations) {
-          if (v.type === 'min_radius_overflow' && v.available < rMin * 0.9) {
-            const iA = v.edgeIndex;
-            const iB = (iA + 1) % nodes.length;
-            const mid = { x: (nodes[iA].x + nodes[iB].x) * 0.5, y: (nodes[iA].y + nodes[iB].y) * 0.5 };
-            nodes[iA] = mid;
-            nodes.splice(iB, 1);
-            collapsed = true;
-            break;
-          }
-        }
-      }
-      if (collapsed) continue;
-
-      // 4b. Gently relax overloaded edges (Laplacian smoothing + edge extension)
-      if (!path.valid) {
-        const nextNodes = cloneNodes(nodes);
-        const m = nodes.length;
-        for (const v of path.violations) {
-          if (v.type === 'min_radius_overflow') {
-            const iA = v.edgeIndex, iB = (iA + 1) % m;
-            const deficit = Math.min(rMin * 0.6, (v.required - v.available) * 0.45 + 0.5);
-            const d = G.normalize(G.sub(nodes[iB], nodes[iA]));
-            if (G.len(d) > 1e-4) {
-              nextNodes[iA] = G.add(nextNodes[iA], G.scale(d, -deficit));
-              nextNodes[iB] = G.add(nextNodes[iB], G.scale(d,  deficit));
-            }
-          } else if (v.type === 'sharp_fold') {
-            const idx = v.index;
-            const prev = nodes[(idx - 1 + m) % m];
-            const next = nodes[(idx + 1) % m];
-            const mid = { x: (prev.x + next.x) * 0.5, y: (prev.y + next.y) * 0.5 };
-            nextNodes[idx] = { x: nodes[idx].x * 0.7 + mid.x * 0.3, y: nodes[idx].y * 0.7 + mid.y * 0.3 };
-          }
-        }
-        nodes = nextNodes;
-      }
-
-      // 4c. Push any box-violating primitives inward
-      const path2 = G.computeFilletedPath(nodes, rMin, { clampForRender: true });
-      const box2 = G.checkPathInsideDesignSpace(path2, dsPoly, ctx.lw, 0.04);
-      if (!box2.inside) {
-        for (const vp of box2.violatingPrimitives) {
-          const prim = vp.prim;
-          const pushMag = Math.max(0.8, -vp.clearance + 0.6);
-          const affectedIdx = prim.type === 'arc'
-            ? [prim.nodeIndex]
-            : [prim.edgeIndex, (prim.edgeIndex + 1) % nodes.length];
-          for (const idx of affectedIdx) {
-            if (idx === undefined || idx < 0 || idx >= nodes.length) continue;
-            const proj = projectPointInsideDesignSpace(nodes[idx], dsPoly, dsEdges, margin + pushMag * 0.5);
-            nodes[idx].x = proj.x;
-            nodes[idx].y = proj.y;
-          }
-        }
-      }
-
-      // Re-enforce symmetry at end of pass if ON
       if (ctx.symmetry) {
-        nodes = enforceXSymmetry(nodes, 'left');
+        const sym = analyzeSymmetry(nodes, 2.5);
+        const mirEdge = findMirroredEdgeIndex(ei, nodes.length, sym.mirrorMap);
+        const mirCorner = { cx: -safeMid.x, cy: safeMid.y, turn: newCorner.turn };
+        if (mirEdge >= 0 && mirEdge !== ei) {
+          if (mirEdge > ei) {
+            nodes.splice(mirEdge + 1, 0, mirCorner);
+            nodes.splice(ei + 1, 0, newCorner);
+          } else {
+            nodes.splice(ei + 1, 0, newCorner);
+            nodes.splice(mirEdge + 1, 0, mirCorner);
+          }
+          nodesAdded += 2;
+        } else {
+          nodes.splice(ei + 1, 0, { cx: 0, cy: safeMid.y, turn: newCorner.turn });
+          nodesAdded += 1;
+        }
+      } else {
+        nodes.splice(ei + 1, 0, newCorner);
+        nodesAdded += 1;
       }
     }
 
-    // 5. Final symmetry pass & snap outer corners flush to design space walls!
-    if (ctx.symmetry) nodes = enforceXSymmetry(nodes, 'left');
+    // 3. Iterative relaxation: separate circles that violate bitangent minD or excessive wrap,
+    //    and re-project any unlocked circle whose arc pokes out of design space!
+    for (let iter = 0; iter < 24; iter++) {
+      const path = G.computeFilletedPath(nodes, rMin, { clampForRender: false });
+      const box = G.checkPathInsideDesignSpace(path, dsPoly, ctx.lw, 0.05);
+      if (path.valid && box.inside && !G.hasCenterlineSelfIntersection(path)) break;
+
+      let changed = false;
+
+      // 3a. Fix min_radius_overflow (circles too close for internal/external bitangent)
+      for (const v of path.violations) {
+        if (v.type === 'min_radius_overflow') {
+          const iA = v.edgeIndex, iB = (iA + 1) % nodes.length;
+          const a = nodes[iA], b = nodes[iB];
+          const dx = b.cx - a.cx, dy = b.cy - a.cy;
+          const D = Math.hypot(dx, dy);
+          const ux = D > 1e-4 ? dx / D : 1, uy = D > 1e-4 ? dy / D : 0;
+          const need = (v.required - D) + 0.8;
+          if (!a.locked && !b.locked) {
+            a.cx -= ux * need * 0.5; a.cy -= uy * need * 0.5;
+            b.cx += ux * need * 0.5; b.cy += uy * need * 0.5;
+            changed = true;
+          } else if (!a.locked) {
+            a.cx -= ux * need; a.cy -= uy * need; changed = true;
+          } else if (!b.locked) {
+            b.cx += ux * need; b.cy += uy * need; changed = true;
+          }
+        } else if (v.type === 'excessive_wrap') {
+          const idx = v.index;
+          if (!nodes[idx].locked) {
+            // Flip turn if wrapped almost 360°
+            nodes[idx].turn = nodes[idx].turn === 1 ? -1 : 1;
+            changed = true;
+          }
+        }
+      }
+
+      // 3b. Re-project unlocked circles inside design space
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].locked) continue;
+        const R = effRadius(nodes[i], rMin);
+        const proj = projectPointInsideDesignSpace({ x: nodes[i].cx, y: nodes[i].cy }, dsPoly, dsEdges, R + halfW + 0.2);
+        if (G.dist({ x: nodes[i].cx, y: nodes[i].cy }, proj) > 0.05) {
+          nodes[i].cx = proj.x; nodes[i].cy = proj.y;
+          changed = true;
+        }
+      }
+
+      if (ctx.symmetry) nodes = enforceXSymmetry(nodes, 'left', rMin);
+      if (!changed) break;
+    }
+
+    // 4. Snap near-wall unlocked corners flush to design space
     const snapped = autoSnapNodesToDesignSpace(nodes, {
       ...ctx,
+      looseMode: false,
       deadStopRadius: true,
       deadStopBox: true,
       deadStopSelfCross: true,
@@ -1526,19 +1081,19 @@
     nodes = snapped.nodes;
 
     const finalPath = G.computeFilletedPath(nodes, rMin, { clampForRender: true });
-    const finalBox = G.checkPathInsideDesignSpace(finalPath, dsPoly, ctx.lw, 0.05);
+    const finalBox = G.checkPathInsideDesignSpace(finalPath, dsPoly, ctx.lw, 0.06);
 
     return {
       nodes,
       valid: finalPath.valid && finalBox.inside,
-      bevelsAdded,
-      clampedCount,
+      nodesAdded,
+      movedCount,
       snappedCorners: snapped.snappedCount,
     };
   }
 
   // =========================================================================
-  // 7. 3+ ADJACENT LINES HOTSPOT & SELF-OVERLAP ANALYZER
+  // 6. 3+ ADJACENT LINES HOTSPOT & EXCESSIVE OVERLAP ANALYZER
   // =========================================================================
 
   function analyzeBeadAdjacency(path, lw, rMin, stepoverFactor) {
@@ -1563,24 +1118,21 @@
       return Math.min(d, L - d);
     };
 
-    const rawHotspots = [];
-    const rawOverlaps = [];
-    const doubleWallPoints = [];
+    const rawHotspots = [], rawOverlaps = [], doubleWallPoints = [];
     let maxAdjacentCount = 1;
 
     const cellSize = Math.max(touchThresh, 4.0);
     const grid = new Map();
     for (let i = 0; i < N; i++) {
       const k = `${Math.floor(samples[i].x / cellSize)},${Math.floor(samples[i].y / cellSize)}`;
-      let bucket = grid.get(k);
-      if (!bucket) { bucket = []; grid.set(k, bucket); }
-      bucket.push(i);
+      let b = grid.get(k);
+      if (!b) { b = []; grid.set(k, b); }
+      b.push(i);
     }
 
     for (let i = 0; i < N; i++) {
       const si = samples[i];
-      const cx = Math.floor(si.x / cellSize);
-      const cy = Math.floor(si.y / cellSize);
+      const cx = Math.floor(si.x / cellSize), cy = Math.floor(si.y / cellSize);
       const touchingIndices = [];
       let minNonLocalD = Infinity;
 
@@ -1640,18 +1192,14 @@
       const clusters = [];
       for (const p of pts) {
         let found = null;
-        for (const c of clusters) {
-          if (G.dist(p, c) <= radius) { found = c; break; }
-        }
+        for (const c of clusters) { if (G.dist(p, c) <= radius) { found = c; break; } }
         if (found) {
           found.count++;
           found.x += (p.x - found.x) / found.count;
           found.y += (p.y - found.y) / found.count;
           if (p.strandCount && p.strandCount > found.strandCount) found.strandCount = p.strandCount;
           if (p.minDist < found.minDist) found.minDist = p.minDist;
-        } else {
-          clusters.push({ ...p, count: 1 });
-        }
+        } else clusters.push({ ...p, count: 1 });
       }
       return clusters;
     };
@@ -1670,15 +1218,17 @@
     };
   }
 
-  function autoSnapNodesToDesignSpace(nodes, ctx) {
-    const mirrorMap = ctx.symmetry ? analyzeSymmetry(nodes).mirrorMap : null;
-    let current = cloneNodes(nodes);
+  function autoSnapNodesToDesignSpace(rawNodes, ctx) {
+    let current = cloneNodes(G.normalizeToCircleNodes(rawNodes, ctx.rMin));
+    const mirrorMap = ctx.symmetry ? analyzeSymmetry(current).mirrorMap : null;
     const visited = new Set();
     let snappedCount = 0;
 
     for (let i = 0; i < current.length; i++) {
-      if (visited.has(i)) continue;
-      if (ctx.symmetry && mirrorMap && mirrorMap[i] >= 0) visited.add(mirrorMap[i]);
+      if (visited.has(i) || current[i].locked) continue;
+      const m = ctx.symmetry && mirrorMap ? mirrorMap[i] : -1;
+      if (m >= 0 && current[m] && current[m].locked) continue;
+      if (m >= 0) visited.add(m);
       visited.add(i);
 
       const snapCtx = {
@@ -1686,11 +1236,11 @@
         snapBox: true, snapStepover: false, snapAlign: false, snapGrid: false,
         snapThresholdMm: ctx.lw * 2.2,
       };
-      const res = computeVertexSnap(current, i, current[i], snapCtx, mirrorMap);
+      const res = computeCircleSnap(current, i, { x: current[i].cx, y: current[i].cy }, snapCtx, mirrorMap);
       if (res.snapInfo && (res.snapInfo.type === 'box-corner' || res.snapInfo.type === 'box-edge')) {
-        const cand = applyVertexMove(current, i, res.pos, ctx.symmetry, mirrorMap);
-        if (evaluateHardConstraints(cand, ctx).valid) {
-          if (G.dist(res.pos, current[i]) > 0.05) snappedCount++;
+        const cand = applyCircleMove(current, i, res.center, ctx.symmetry, mirrorMap, ctx.rMin);
+        if (cand && evaluateHardConstraints(cand, ctx).valid) {
+          if (G.dist(res.center, { x: current[i].cx, y: current[i].cy }) > 0.05) snappedCount++;
           current = cand;
         }
       }
@@ -1700,17 +1250,17 @@
 
   const exportsObj = {
     cloneNodes,
+    effRadius,
     analyzeSymmetry,
     findMirroredEdgeIndex,
     enforceXSymmetry,
-    applyVertexMove,
+    assignAutoTurns,
+    applyCircleMove,
     applySegmentMove,
-    applyOnCurveCornerMove,
     evaluateHardConstraints,
-    tryAutoCurveEdges,
-    solveCornerFlushToWall,
-    solveCornerFlushToTwoWalls,
-    computeVertexSnap,
+    solveCircleFlushToWall,
+    solveCircleFlushToTwoWalls,
+    computeCircleSnap,
     computeSegmentSnap,
     solveVertexDrag,
     solveSegmentDrag,
@@ -1721,9 +1271,8 @@
     autoSnapNodesToDesignSpace,
   };
 
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = exportsObj;
-  } else {
+  if (typeof module !== 'undefined' && module.exports) module.exports = exportsObj;
+  else {
     root.BridgeCAD = root.BridgeCAD || {};
     root.BridgeCAD.Constraints = exportsObj;
   }

@@ -1,9 +1,10 @@
 /**
- * Exact 2D Geometry Engine for LFAM Bridge Design:
- * - Non-convex design space polygon construction & exact signed-distance containment
- * - Exact circular-arc filleting of closed loops with BOTH straight AND curved-arc edges (`bend`)
- * - On-curve corner apex (`curvePt`) computation & sticky on-curve anchor solver
- * - Exact analytical distance from any point/segment/arc to design space boundary & path
+ * Exact 2D Circle-Tangent Belt Geometry Engine for LFAM Bridge Design:
+ * - Each corner node is a circular arc (cx, cy, r >= r_min, turn: +1 CCW / -1 CW, locked?)
+ * - Straight segments are exact external/internal bitangents between consecutive circles
+ * - Naturally supports corner bends > 180 deg (U-turns, keyholes, teardrops up to ~325 deg!)
+ * - Every corner's circle stays 100% fixed where snapped/locked when other nodes move!
+ * - Non-convex design space polygon construction & exact analytical containment check
  */
 (function (root) {
   'use strict';
@@ -22,10 +23,6 @@
   function normalize(v) {
     const l = Math.hypot(v.x, v.y);
     return l > EPS ? { x: v.x / l, y: v.y / l } : { x: 0, y: 0 };
-  }
-  function rotate(v, rad) {
-    const c = Math.cos(rad), s = Math.sin(rad);
-    return { x: v.x * c - v.y * s, y: v.x * s + v.y * c };
   }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
@@ -47,51 +44,6 @@
       if (d > 2 * Math.PI - eps) d = 0;
       return d <= -sweep + eps;
     }
-  }
-
-  // --- Analytical Line-Circle & Circle-Circle Intersections ---
-  function intersectLineLine(p1, d1, p2, d2) {
-    const det = cross(d1, d2);
-    if (Math.abs(det) < 1e-9) return [];
-    const t = cross(sub(p2, p1), d2) / det;
-    return [add(p1, scale(d1, t))];
-  }
-
-  function intersectLineCircle(p, dir, center, radius) {
-    if (radius <= 1e-6) return [];
-    const f = sub(p, center);
-    const a = dot(dir, dir);
-    const b = 2 * dot(f, dir);
-    const c = dot(f, f) - radius * radius;
-    const disc = b * b - 4 * a * c;
-    if (disc < -1e-6) return [];
-    if (disc <= 1e-9) {
-      const t = -b / (2 * a);
-      return [add(p, scale(dir, t))];
-    }
-    const sq = Math.sqrt(disc);
-    return [
-      add(p, scale(dir, (-b - sq) / (2 * a))),
-      add(p, scale(dir, (-b + sq) / (2 * a))),
-    ];
-  }
-
-  function intersectCircleCircle(c1, r1, c2, r2) {
-    if (r1 <= 1e-6 || r2 <= 1e-6) return [];
-    const d = dist(c1, c2);
-    if (d < 1e-7 || d > r1 + r2 + 1e-5 || d < Math.abs(r1 - r2) - 1e-5) return [];
-    const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
-    const hSq = Math.max(0, r1 * r1 - a * a);
-    const h = Math.sqrt(hSq);
-    const ux = (c2.x - c1.x) / d;
-    const uy = (c2.y - c1.y) / d;
-    const mx = c1.x + a * ux;
-    const my = c1.y + a * uy;
-    if (h < 1e-6) return [{ x: mx, y: my }];
-    return [
-      { x: mx + h * (-uy), y: my + h * ux },
-      { x: mx - h * (-uy), y: my - h * ux },
-    ];
   }
 
   // --- Design Space Polygon (CCW orientation) ---
@@ -157,7 +109,7 @@
     return { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY };
   }
 
-  // --- Point & Segment Distance Primitives ---
+  // --- Point, Segment & Arc Distance Primitives ---
   function closestPointOnSegment(p, a, b) {
     const abx = b.x - a.x, aby = b.y - a.y;
     const lenSq = abx * abx + aby * aby;
@@ -273,392 +225,324 @@
     return Math.min(dist(p, p1), dist(p, p2));
   }
 
-  // --- Curved Edge Descriptor Helper ---
+  // =========================================================================
+  // CIRCLE-TANGENT BELT ENGINE (SUPPORTS > 180° BENDS + PERMANENTLY STICKY CORNERS!)
+  // =========================================================================
+
   /**
-   * Describe edge i -> (i+1)%n. If `nodes[i].bend` is non-zero (radians, |bend| < pi/2.2),
-   * the edge is a circular arc passing through a and b with half-sweep `|bend|`.
-   * Positive bend bows LEFT of a->b (CW sweep = -2*bend).
-   * Negative bend bows RIGHT of a->b (CCW sweep = -2*bend).
+   * Convert a sharp vertex polygon [{x, y, radius?}, ...] into exact Circle-Tangent nodes
+   * [{ cx, cy, turn, radius?, locked? }, ...] producing the identical filleted loop!
    */
-  function buildEdgeDescriptor(a, b, bendRaw) {
-    const d = sub(b, a);
-    const L = len(d);
-    if (L < 1e-5) {
-      return { isArc: false, a, b, chordLen: 0, arcLen: 0, bend: 0 };
-    }
-    const u = { x: d.x / L, y: d.y / L };
-    const bend = (typeof bendRaw === 'number' && Math.abs(bendRaw) >= 1e-4)
-      ? clamp(bendRaw, -1.25, 1.25)
-      : 0;
+  function polygonToCircleNodes(polyPts, rMin) {
+    const n = polyPts ? polyPts.length : 0;
+    if (n < 3) return [];
 
-    if (bend === 0) {
-      return {
-        isArc: false,
-        a, b,
-        u,
-        chordLen: L,
-        arcLen: L,
-        bend: 0,
-        radius: Infinity,
-        tanAtStart: u,                     // forward leaving a
-        tanAtEnd: u,                       // forward arriving at b
-        backTanAtEnd: { x: -u.x, y: -u.y }, // pointing away from b toward a
-      };
+    // Already circle nodes? Return clean copy
+    if (typeof polyPts[0].cx === 'number' && typeof polyPts[0].cy === 'number') {
+      return polyPts.map(nd => ({
+        cx: nd.cx,
+        cy: nd.cy,
+        turn: nd.turn === 1 ? 1 : -1,
+        ...(typeof nd.radius === 'number' && nd.radius > 0 ? { radius: nd.radius } : {}),
+        ...(nd.locked ? { locked: true } : {}),
+      }));
     }
 
-    const absB = Math.abs(bend);
-    const signB = Math.sign(bend);
-    const R = L / (2 * Math.sin(absB));
-    const nL = { x: -u.y, y: u.x };
-    const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
-    const hCenter = R * Math.cos(absB);
-    const center = add(mid, scale(nL, -signB * hCenter));
-    const startAngle = Math.atan2(a.y - center.y, a.x - center.x);
-    const sweep = -2 * bend; // +bend bows left => CW sweep (-2*bend)
-    const tanAtStart = rotate(u, bend);
-    const tanAtEnd = rotate(u, -bend);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const prev = polyPts[(i - 1 + n) % n];
+      const curr = polyPts[i];
+      const next = polyPts[(i + 1) % n];
+      const vIn = sub(prev, curr);
+      const vOut = sub(next, curr);
+      const lIn = len(vIn), lOut = len(vOut);
+      const reqR = Math.max(rMin, (typeof curr.radius === 'number' && curr.radius > 0) ? curr.radius : rMin);
 
-    return {
-      isArc: true,
-      a, b,
-      u,
-      chordLen: L,
-      arcLen: R * 2 * absB,
-      bend,
-      radius: R,
-      center,
-      startAngle,
-      sweep,
-      tanAtStart,
-      tanAtEnd,
-      backTanAtEnd: { x: -tanAtEnd.x, y: -tanAtEnd.y },
-    };
+      if (lIn < 1e-4 || lOut < 1e-4) {
+        out.push({ cx: curr.x, cy: curr.y, turn: -1 });
+        continue;
+      }
+
+      const uIn = { x: vIn.x / lIn, y: vIn.y / lIn };
+      const uOut = { x: vOut.x / lOut, y: vOut.y / lOut };
+      const d = clamp(dot(uIn, uOut), -1, 1);
+      const theta = Math.acos(d);
+      const fIn = { x: -uIn.x, y: -uIn.y };
+      const cr = cross(fIn, uOut);
+      const turn = cr >= 0 ? 1 : -1;
+
+      if (theta > Math.PI - 0.01) {
+        // Collinear straight vertex -> place circle tangent on interior side
+        const nIn = turn > 0 ? { x: -uOut.y, y: uOut.x } : { x: uOut.y, y: -uOut.x };
+        out.push({
+          cx: curr.x + nIn.x * reqR,
+          cy: curr.y + nIn.y * reqR,
+          turn,
+          ...(curr.radius ? { radius: curr.radius } : {}),
+          ...(curr.locked ? { locked: true } : {}),
+        });
+        continue;
+      }
+
+      const halfTheta = Math.max(0.08, theta / 2);
+      const sinHalf = Math.sin(halfTheta);
+      const tanHalf = Math.tan(halfTheta);
+      // Cap setback so adjacent corners never invert when converting rough/loose sketches
+      const maxT = Math.min(lIn, lOut) * 0.48;
+      const tEff = Math.min(reqR / tanHalf, maxT);
+      const rEff = tEff * tanHalf;
+      const bis = normalize(add(uIn, uOut));
+      const dC = rEff / sinHalf;
+
+      out.push({
+        cx: curr.x + bis.x * dC,
+        cy: curr.y + bis.y * dC,
+        turn,
+        ...(curr.radius ? { radius: curr.radius } : {}),
+        ...(curr.locked ? { locked: true } : {}),
+      });
+    }
+    return out;
   }
 
   /**
-   * Solve exact circular fillet of radius `R_f` between incoming edge `eIn` and outgoing edge `eOut`
-   * meeting at vertex `V` (works for line-line, line-arc, and arc-arc!).
+   * Ensure any node array is in circle-node format `{ cx, cy, turn, radius?, locked? }`.
    */
-  function solveCornerFillet(V, eIn, eOut, R_f) {
-    const uIn = eIn.backTanAtEnd;  // unit vector pointing away from V along eIn
-    const uOut = eOut.tanAtStart;  // unit vector pointing away from V along eOut
-    const dVal = clamp(dot(uIn, uOut), -1, 1);
-    const theta = Math.acos(dVal);
-    const fIn = { x: -uIn.x, y: -uIn.y };
-    const cr = cross(fIn, uOut);
-
-    if (theta > Math.PI - 1e-3) {
-      return { isStraight: true, degenerate: false, theta, turnSign: 0, tInDist: 0, tOutDist: 0, tIn: V, tOut: V, center: null, actualR: Infinity };
+  function normalizeToCircleNodes(nodes, rMin) {
+    if (!nodes || nodes.length === 0) return [];
+    if (typeof nodes[0].cx === 'number' && typeof nodes[0].cy === 'number') {
+      return nodes;
     }
-    if (theta < 0.035) {
-      return { isStraight: false, degenerate: true, theta, turnSign: cr >= 0 ? 1 : -1, tInDist: Infinity, tOutDist: Infinity };
-    }
-
-    const turnSign = cr >= 0 ? 1 : -1;
-    const bisector = normalize(add(uIn, uOut));
-    const halfTheta = theta / 2;
-    const sinHalf = Math.sin(halfTheta);
-    const tanHalf = Math.tan(halfTheta);
-
-    // Pure straight-line fast path
-    if (!eIn.isArc && !eOut.isArc) {
-      const t = R_f / tanHalf;
-      const center = add(V, scale(bisector, R_f / sinHalf));
-      const tIn = add(V, scale(uIn, t));
-      const tOut = add(V, scale(uOut, t));
-      const startAngle = Math.atan2(tIn.y - center.y, tIn.x - center.x);
-      const sweep = turnSign * (Math.PI - theta);
-      return {
-        isStraight: false, degenerate: false, theta, halfTheta, tanHalf, sinHalf,
-        uIn, uOut, bisector, turnSign,
-        actualR: R_f, center, tIn, tOut,
-        t: t, tInDist: t, tOutDist: t,
-        startAngle, endAngle: startAngle + sweep, sweep,
-        arcLength: R_f * Math.abs(sweep),
-      };
-    }
-
-    // General exact Line/Arc + Line/Arc tangent fillet via offset intersection!
-    // Inward unit normal pointing toward turn interior (+1 CCW left => left of forward tangent)
-    const nInEdge = turnSign > 0
-      ? { x: -fIn.y, y: fIn.x }
-      : { x: fIn.y, y: -fIn.x };
-    const nOutEdge = turnSign > 0
-      ? { x: -uOut.y, y: uOut.x }
-      : { x: uOut.y, y: -uOut.x };
-
-    const makeOffset = (edge, nIn) => {
-      if (!edge.isArc) {
-        return { kind: 'line', p: add(V, scale(nIn, R_f)), dir: edge.isArc ? null : edge.u };
-      }
-      const toC = normalize(sub(edge.center, V));
-      const sameSide = dot(toC, nIn) > 0;
-      const rOff = sameSide ? (edge.radius - R_f) : (edge.radius + R_f);
-      if (rOff <= 1e-4) return null;
-      return { kind: 'circle', center: edge.center, radius: rOff };
-    };
-
-    const offIn = makeOffset(eIn, nInEdge);
-    const offOut = makeOffset(eOut, nOutEdge);
-    if (!offIn || !offOut) {
-      return { isStraight: false, degenerate: true, theta, turnSign, tInDist: Infinity, tOutDist: Infinity };
-    }
-
-    let cands = [];
-    if (offIn.kind === 'line' && offOut.kind === 'line') {
-      cands = intersectLineLine(offIn.p, offIn.dir, offOut.p, offOut.dir);
-    } else if (offIn.kind === 'line' && offOut.kind === 'circle') {
-      cands = intersectLineCircle(offIn.p, offIn.dir, offOut.center, offOut.radius);
-    } else if (offIn.kind === 'circle' && offOut.kind === 'line') {
-      cands = intersectLineCircle(offOut.p, offOut.dir, offIn.center, offIn.radius);
-    } else {
-      cands = intersectCircleCircle(offIn.center, offIn.radius, offOut.center, offOut.radius);
-    }
-
-    if (cands.length === 0) {
-      return { isStraight: false, degenerate: true, theta, turnSign, tInDist: Infinity, tOutDist: Infinity };
-    }
-
-    // Pick candidate closest to straight-tangent estimate
-    const estCenter = add(V, scale(bisector, R_f / sinHalf));
-    let bestC = cands[0], bestD = dist(cands[0], estCenter);
-    for (let k = 1; k < cands.length; k++) {
-      const dk = dist(cands[k], estCenter);
-      if (dk < bestD) { bestD = dk; bestC = cands[k]; }
-    }
-
-    // Exact tangent point & consumed arc-length along an edge
-    const tangentOnEdge = (edge, isIncoming) => {
-      if (!edge.isArc) {
-        const u = edge.u;
-        const proj = dot(sub(bestC, edge.a), u);
-        const pt = add(edge.a, scale(u, proj));
-        const consumed = isIncoming ? (edge.chordLen - proj) : proj;
-        return { pt, consumed };
-      }
-      const dir = normalize(sub(bestC, edge.center));
-      const pt = add(edge.center, scale(dir, edge.radius));
-      const angPt = Math.atan2(pt.y - edge.center.y, pt.x - edge.center.x);
-      const angStart = edge.startAngle;
-      const angEnd = edge.startAngle + edge.sweep;
-      let dAng;
-      if (isIncoming) {
-        // Distance backward from angEnd along -sweep
-        dAng = edge.sweep > 0 ? normAngle(angEnd - angPt) : normAngle(angPt - angEnd);
-      } else {
-        // Distance forward from angStart along +sweep
-        dAng = edge.sweep > 0 ? normAngle(angPt - angStart) : normAngle(angStart - angPt);
-      }
-      if (dAng > Math.PI * 1.8) dAng = 0;
-      return { pt, consumed: dAng * edge.radius };
-    };
-
-    const resIn = tangentOnEdge(eIn, true);
-    const resOut = tangentOnEdge(eOut, false);
-    if (resIn.consumed < -0.05 || resOut.consumed < -0.05) {
-      return { isStraight: false, degenerate: true, theta, turnSign, tInDist: Infinity, tOutDist: Infinity };
-    }
-
-    const startAngle = Math.atan2(resIn.pt.y - bestC.y, resIn.pt.x - bestC.x);
-    const endAngle = Math.atan2(resOut.pt.y - bestC.y, resOut.pt.x - bestC.x);
-    let sweep = turnSign > 0 ? normAngle(endAngle - startAngle) : -normAngle(startAngle - endAngle);
-    if (Math.abs(sweep) > Math.PI * 1.95) sweep = 0;
-
-    return {
-      isStraight: false, degenerate: false, theta, halfTheta, tanHalf, sinHalf,
-      uIn, uOut, bisector, turnSign,
-      actualR: R_f, center: bestC,
-      tIn: resIn.pt, tOut: resOut.pt,
-      t: Math.max(resIn.consumed, resOut.consumed),
-      tInDist: Math.max(0, resIn.consumed),
-      tOutDist: Math.max(0, resOut.consumed),
-      startAngle, endAngle, sweep,
-      arcLength: R_f * Math.abs(sweep),
-    };
+    return polygonToCircleNodes(nodes, rMin);
   }
 
-  // --- Exact Closed-Loop Fillet Computation ---
-  function computeFilletedPath(nodes, rMin, opts) {
+  /**
+   * Exact analytical bitangent between Circle 1 (c1, r1, s1) and Circle 2 (c2, r2, s2).
+   * Unified formula for ALL 4 cases (CCW-CCW, CW-CW external; CCW-CW, CW-CCW internal!):
+   *   deltaR = r2 * s2 - r1 * s1
+   *   alpha  = atan2(c2 - c1) - asin(deltaR / D)
+   *   u      = (cos alpha, sin alpha)
+   *   n_k    = (s_k * u.y, -s_k * u.x)
+   */
+  function computeCircleBitangent(c1, r1, s1, c2, r2, s2) {
+    const dx = c2.x - c1.x;
+    const dy = c2.y - c1.y;
+    const D = Math.hypot(dx, dy);
+    const deltaR = r2 * s2 - r1 * s1;
+    const minD = Math.abs(deltaR);
+
+    if (D < 1e-6 || D < minD - 1e-5) {
+      return { valid: false, D, minD, deltaR };
+    }
+
+    const ratio = clamp(deltaR / D, -1, 1);
+    const baseAngle = Math.atan2(dy, dx);
+    const alpha = baseAngle - Math.asin(ratio);
+    const ux = Math.cos(alpha), uy = Math.sin(alpha);
+
+    const n1x = s1 * uy, n1y = -s1 * ux;
+    const n2x = s2 * uy, n2y = -s2 * ux;
+
+    const t1 = { x: c1.x + r1 * n1x, y: c1.y + r1 * n1y };
+    const t2 = { x: c2.x + r2 * n2x, y: c2.y + r2 * n2y };
+    const length = Math.hypot(t2.x - t1.x, t2.y - t1.y);
+
+    return { valid: true, D, minD, deltaR, t1, t2, u: { x: ux, y: uy }, length };
+  }
+
+  /**
+   * Compute the G1-continuous closed centerline path from Circle-Tangent nodes!
+   * Also accepts legacy `{x, y}` polygon arrays transparently via `normalizeToCircleNodes`.
+   *
+   * Supports arbitrary bend angles > 180° (U-turns, keyholes, teardrops up to ~325°)!
+   */
+  function computeFilletedPath(rawNodes, rMin, opts) {
     const options = opts || {};
-    const n = nodes ? nodes.length : 0;
+    const n = rawNodes ? rawNodes.length : 0;
     if (n < 3) {
       return {
         valid: false, corners: [], primitives: [], edgeLengths: [],
         totalLength: 0, minActualRadius: 0, limitingEdges: [],
-        violations: [{ type: 'too_few_nodes', detail: 'Need at least 3 vertices for a closed loop' }],
+        violations: [{ type: 'too_few_nodes', detail: 'Need at least 3 corners for a closed loop' }],
       };
     }
 
-    const edges = new Array(n);
-    const edgeLengths = new Array(n);
+    const nodes = normalizeToCircleNodes(rawNodes, rMin);
+    const reqRadii = nodes.map(nd => Math.max(rMin, (typeof nd.radius === 'number' && nd.radius > 0) ? nd.radius : rMin));
+    const effRadii = reqRadii.slice();
+    const turns = nodes.map(nd => (nd.turn === 1 ? 1 : -1));
+    const centers = nodes.map(nd => ({ x: nd.cx, y: nd.cy }));
+
     const violations = [];
-
-    for (let i = 0; i < n; i++) {
-      edges[i] = buildEdgeDescriptor(nodes[i], nodes[(i + 1) % n], nodes[i].bend || 0);
-      edgeLengths[i] = edges[i].arcLen;
-      if (edges[i].chordLen < 1e-4) {
-        violations.push({ type: 'zero_edge', index: i, detail: `Edge ${i} has zero length` });
-      }
-      if (edges[i].isArc && edges[i].radius < rMin - 0.02) {
-        violations.push({
-          type: 'edge_radius_small',
-          index: i,
-          detail: `Curved edge ${i} radius (${edges[i].radius.toFixed(1)} mm) < r_min (${rMin.toFixed(1)} mm)`,
-        });
-      }
-    }
-
-    const corners = new Array(n);
-    for (let i = 0; i < n; i++) {
-      const eIn = edges[(i - 1 + n) % n];
-      const eOut = edges[i];
-      const curr = nodes[i];
-      const requestedR = Math.max(rMin, (typeof curr.radius === 'number' && curr.radius > 0) ? curr.radius : rMin);
-
-      if (eIn.chordLen < 1e-4 || eOut.chordLen < 1e-4) {
-        corners[i] = { index: i, vertex: curr, degenerate: true, requestedR, actualR: 0, t: 0, tInDist: 0, tOutDist: 0, theta: 0, isStraight: false, curvePt: curr };
-        continue;
-      }
-
-      const sol = solveCornerFillet(curr, eIn, eOut, requestedR);
-      if (sol.degenerate) {
-        violations.push({ type: 'sharp_fold', index: i, detail: `Node ${i} angle/curve cannot fit r_min` });
-      }
-      corners[i] = { index: i, vertex: curr, requestedR, ...sol };
-    }
-
-    // Check edge feasibility: cA.tOutDist + cB.tInDist <= edge.arcLen
     const limitingEdges = [];
-    const edgeRatios = new Array(n).fill(1.0);
-    let valid = violations.length === 0;
+
+    // 1. Check bitangent feasibility on every edge (i -> i+1)
+    let valid = true;
+    const bitangents = new Array(n);
+    const edgeLengths = new Array(n);
 
     for (let i = 0; i < n; i++) {
-      const cA = corners[i];
-      const cB = corners[(i + 1) % n];
-      const L = edgeLengths[i];
-      const sumT = (cA.tOutDist || 0) + (cB.tInDist || 0);
-      if (sumT > L + 1e-4) {
+      const j = (i + 1) % n;
+      const bt = computeCircleBitangent(centers[i], reqRadii[i], turns[i], centers[j], reqRadii[j], turns[j]);
+      bitangents[i] = bt;
+      if (!bt.valid) {
         valid = false;
         limitingEdges.push(i);
         violations.push({
           type: 'min_radius_overflow',
-          index: i, edgeIndex: i, required: sumT, available: L,
-          detail: `Edge ${i} too short for r_min (need ${sumT.toFixed(1)} mm, have ${L.toFixed(1)} mm)`,
+          index: i,
+          edgeIndex: i,
+          required: bt.minD,
+          available: bt.D,
+          detail: `Corners ${i}–${j} too close for r_min (need ${bt.minD.toFixed(1)} mm, have ${bt.D.toFixed(1)} mm)`,
         });
-        edgeRatios[i] = L / Math.max(sumT, 1e-6);
-      } else if (sumT > L - 0.18 && sumT > 1e-4) {
+      } else if (bt.D < bt.minD + 0.35 && bt.minD > 1e-3) {
         limitingEdges.push(i);
       }
     }
 
-    // Clamp corner radii gracefully for display if invalid
+    // If invalid AND clampForRender is enabled, gracefully shrink conflicting radii for visual preview
     const clampForRender = options.clampForRender !== false;
     if (!valid && clampForRender) {
-      for (let i = 0; i < n; i++) {
-        const c = corners[i];
-        if (c.degenerate || c.isStraight) continue;
-        const factor = Math.min(1.0, edgeRatios[(i - 1 + n) % n], edgeRatios[i]);
-        if (factor < 0.9999) {
-          const newR = Math.max(0.2, c.requestedR * factor);
-          const re = solveCornerFillet(nodes[i], edges[(i - 1 + n) % n], edges[i], newR);
-          if (!re.degenerate) {
-            corners[i] = { index: i, vertex: nodes[i], requestedR: c.requestedR, ...re };
+      for (let pass = 0; pass < 3; pass++) {
+        for (let i = 0; i < n; i++) {
+          const j = (i + 1) % n;
+          const D = dist(centers[i], centers[j]);
+          if (turns[i] !== turns[j]) {
+            const sumR = effRadii[i] + effRadii[j];
+            if (sumR > D && D > 0.2) {
+              const s = (D * 0.995) / sumR;
+              effRadii[i] *= s;
+              effRadii[j] *= s;
+            }
+          } else {
+            const diffR = Math.abs(effRadii[i] - effRadii[j]);
+            if (diffR > D && D > 0.2) {
+              if (effRadii[i] > effRadii[j]) effRadii[i] = effRadii[j] + D * 0.995;
+              else effRadii[j] = effRadii[i] + D * 0.995;
+            }
           }
         }
       }
-    }
-
-    // Compute curvePt (exact on-curve midpoint) & minActualRadius
-    let minActualRadius = Infinity;
-    for (let i = 0; i < n; i++) {
-      const c = corners[i];
-      if (!c.degenerate && !c.isStraight && c.center && c.actualR > 1e-5) {
-        const midAng = c.startAngle + c.sweep * 0.5;
-        c.curvePt = {
-          x: c.center.x + c.actualR * Math.cos(midAng),
-          y: c.center.y + c.actualR * Math.sin(midAng),
-        };
-        if (c.actualR < minActualRadius) minActualRadius = c.actualR;
-      } else {
-        c.tIn = { x: c.vertex.x, y: c.vertex.y };
-        c.tOut = { x: c.vertex.x, y: c.vertex.y };
-        c.center = null;
-        c.curvePt = { x: c.vertex.x, y: c.vertex.y };
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        bitangents[i] = computeCircleBitangent(centers[i], effRadii[i], turns[i], centers[j], effRadii[j], turns[j]);
       }
     }
-    for (let i = 0; i < n; i++) {
-      if (edges[i].isArc && edges[i].radius < minActualRadius) {
-        minActualRadius = edges[i].radius;
-      }
-    }
-    if (minActualRadius === Infinity) minActualRadius = rMin;
 
-    // Assemble ordered LINE + ARC primitives
+    // 2. Build corner arcs (with full 0°..335° sweep support!) & primitives
+    const corners = new Array(n);
     const primitives = [];
     let totalLength = 0;
-    for (let i = 0; i < n; i++) {
-      const c = corners[i];
-      const cNext = corners[(i + 1) % n];
-      const e = edges[i];
+    let minActualRadius = Infinity;
+    const maxWrapRad = (335 * Math.PI) / 180; // Allow >180° bends all the way up to 335°, block full 360° self-knots
 
-      if (!c.degenerate && !c.isStraight && c.center && c.actualR > 1e-5 && Math.abs(c.sweep) > 1e-5) {
+    for (let i = 0; i < n; i++) {
+      const prevBt = bitangents[(i - 1 + n) % n];
+      const nextBt = bitangents[i];
+      const c = centers[i];
+      const R = effRadii[i];
+      const s = turns[i];
+
+      if (!prevBt || !prevBt.valid || !nextBt || !nextBt.valid) {
+        corners[i] = {
+          index: i, center: c, vertex: c, actualR: R, requestedR: reqRadii[i],
+          turnSign: s, degenerate: true, isStraight: false,
+          tIn: c, tOut: c, curvePt: c, startAngle: 0, sweep: 0, arcLength: 0,
+        };
+        continue;
+      }
+
+      const tIn = prevBt.t2;
+      const tOut = nextBt.t1;
+      const startAngle = Math.atan2(tIn.y - c.y, tIn.x - c.x);
+      const endAngle = Math.atan2(tOut.y - c.y, tOut.x - c.x);
+      let sweep = s > 0 ? normAngle(endAngle - startAngle) : -normAngle(startAngle - endAngle);
+
+      // Guard tiny floating-point wrap right around 0° (e.g. 359.999° -> 0°)
+      if (Math.abs(sweep) > 2 * Math.PI - 1e-4) sweep = 0;
+
+      const absSweep = Math.abs(sweep);
+      const isStraight = absSweep < 1e-3;
+
+      if (absSweep > maxWrapRad) {
+        valid = false;
+        violations.push({
+          type: 'excessive_wrap',
+          index: i,
+          detail: `Corner ${i} wraps ${(absSweep * 180 / Math.PI).toFixed(0)}° (near self-loop)`,
+        });
+      }
+
+      const midAng = startAngle + sweep * 0.5;
+      const curvePt = {
+        x: c.x + R * Math.cos(midAng),
+        y: c.y + R * Math.sin(midAng),
+      };
+      const arcLength = R * absSweep;
+      if (!isStraight && R < minActualRadius) minActualRadius = R;
+
+      corners[i] = {
+        index: i,
+        center: c,
+        vertex: c,
+        actualR: R,
+        requestedR: reqRadii[i],
+        turnSign: s,
+        locked: !!nodes[i].locked,
+        degenerate: false,
+        isStraight,
+        tIn,
+        tOut,
+        curvePt,
+        startAngle,
+        endAngle,
+        sweep,
+        sweepDeg: absSweep * 180 / Math.PI,
+        arcLength,
+      };
+    }
+
+    if (minActualRadius === Infinity) minActualRadius = rMin;
+
+    // 3. Assemble ordered primitives: arc[0], line[0], arc[1], line[1], ...
+    for (let i = 0; i < n; i++) {
+      const cor = corners[i];
+      const bt = bitangents[i];
+      edgeLengths[i] = (bt && bt.valid) ? bt.length : 0;
+
+      if (!cor.degenerate && !cor.isStraight && cor.arcLength > 1e-4) {
         primitives.push({
           type: 'arc',
           isCornerArc: true,
           nodeIndex: i,
-          center: c.center,
-          radius: c.actualR,
-          startAngle: c.startAngle,
-          sweep: c.sweep,
-          startPt: c.tIn,
-          endPt: c.tOut,
-          length: c.arcLength,
-          turnSign: c.turnSign,
+          center: cor.center,
+          radius: cor.actualR,
+          startAngle: cor.startAngle,
+          sweep: cor.sweep,
+          startPt: cor.tIn,
+          endPt: cor.tOut,
+          length: cor.arcLength,
+          turnSign: cor.turnSign,
         });
-        totalLength += c.arcLength;
+        totalLength += cor.arcLength;
       }
 
-      if (!e.isArc) {
-        const segLen = dist(c.tOut, cNext.tIn);
-        if (segLen > 1e-4) {
-          primitives.push({
-            type: 'line',
-            edgeIndex: i,
-            a: c.tOut,
-            b: cNext.tIn,
-            length: segLen,
-          });
-          totalLength += segLen;
-        }
-      } else {
-        // Curved edge arc from c.tOut to cNext.tIn along e.center / e.radius
-        const aStart = Math.atan2(c.tOut.y - e.center.y, c.tOut.x - e.center.x);
-        const aEnd = Math.atan2(cNext.tIn.y - e.center.y, cNext.tIn.x - e.center.x);
-        let sw = e.sweep > 0 ? normAngle(aEnd - aStart) : -normAngle(aStart - aEnd);
-        if (Math.abs(sw) > 1e-4 && Math.abs(sw) < Math.abs(e.sweep) + 0.05) {
-          const alen = e.radius * Math.abs(sw);
-          primitives.push({
-            type: 'arc',
-            isEdgeArc: true,
-            edgeIndex: i,
-            center: e.center,
-            radius: e.radius,
-            startAngle: aStart,
-            sweep: sw,
-            startPt: c.tOut,
-            endPt: cNext.tIn,
-            length: alen,
-            turnSign: sw >= 0 ? 1 : -1,
-          });
-          totalLength += alen;
-        }
+      if (bt && bt.valid && bt.length > 1e-4) {
+        primitives.push({
+          type: 'line',
+          edgeIndex: i,
+          a: bt.t1,
+          b: bt.t2,
+          length: bt.length,
+        });
+        totalLength += bt.length;
       }
     }
 
     return {
       valid,
       corners,
-      edges,
       primitives,
       edgeLengths,
       totalLength,
@@ -666,52 +550,6 @@
       limitingEdges,
       violations,
     };
-  }
-
-  /**
-   * Solve underlying virtual sharp vertices `V` so that each corner's ON-CURVE midpoint `curvePt`
-   * matches `targetCurvePts[i]`! Used to drag corners directly ON the curve AND keep snapped
-   * corners glued to their exact snapped location when neighbors move!
-   */
-  function solveVirtualFromOnCurve(baseNodes, targetCurvePts, rMin, opts) {
-    const options = opts || {};
-    const iters = options.iterations || 7;
-    const activeMask = options.activeMask || null; // optional boolean array of which nodes to adjust
-    const n = baseNodes.length;
-    const out = baseNodes.map(nd => ({ ...nd }));
-
-    for (let it = 0; it < iters; it++) {
-      const path = computeFilletedPath(out, rMin, { clampForRender: true });
-      let maxErr = 0;
-      for (let i = 0; i < n; i++) {
-        if (activeMask && !activeMask[i]) continue;
-        const tgt = targetCurvePts[i];
-        if (!tgt) continue;
-        const c = path.corners[i];
-        if (!c || !c.curvePt) continue;
-        const ex = tgt.x - c.curvePt.x;
-        const ey = tgt.y - c.curvePt.y;
-        const err = Math.hypot(ex, ey);
-        if (err > maxErr) maxErr = err;
-        if (err < 1e-4) continue;
-        const gain = it < 3 ? 0.85 : 0.72;
-        const nx = out[i].x + ex * gain;
-        const ny = out[i].y + ey * gain;
-        // Clamp runaway virtual vertex distance for extremely sharp angles
-        const maxOff = Math.max(rMin * 4.0, 45);
-        const dx = nx - tgt.x, dy = ny - tgt.y;
-        const d = Math.hypot(dx, dy);
-        if (d > maxOff) {
-          out[i].x = tgt.x + (dx / d) * maxOff;
-          out[i].y = tgt.y + (dy / d) * maxOff;
-        } else {
-          out[i].x = nx;
-          out[i].y = ny;
-        }
-      }
-      if (maxErr < 2e-3) break;
-    }
-    return out;
   }
 
   function distPointToPath(p, path) {
@@ -805,14 +643,17 @@
           }
         }
       } else {
-        const midAng = prim.startAngle + prim.sweep * 0.5;
-        const mid = { x: prim.center.x + prim.radius * Math.cos(midAng), y: prim.center.y + prim.radius * Math.sin(midAng) };
-        if (!pointInPolygon(prim.startPt, designSpacePoly) ||
-            !pointInPolygon(prim.endPt, designSpacePoly) ||
-            !pointInPolygon(mid, designSpacePoly)) {
-          primOutside = true;
-          primMinDist = -Math.abs(signedDistanceToPolygon(mid, designSpacePoly));
-        } else {
+        // Check multiple points along >180° arcs too so a large arc can never straddle outside!
+        const checkFracs = Math.abs(prim.sweep) > Math.PI ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1];
+        for (const f of checkFracs) {
+          const ang = prim.startAngle + prim.sweep * f;
+          const pt = { x: prim.center.x + prim.radius * Math.cos(ang), y: prim.center.y + prim.radius * Math.sin(ang) };
+          if (!pointInPolygon(pt, designSpacePoly)) {
+            primOutside = true;
+            primMinDist = Math.min(primMinDist, -Math.abs(signedDistanceToPolygon(pt, designSpacePoly)));
+          }
+        }
+        if (!primOutside) {
           for (let ei = 0; ei < nDS; ei++) {
             const d = distArcToSegment(prim, designSpacePoly[ei], designSpacePoly[(ei + 1) % nDS]);
             if (d < primMinDist) primMinDist = d;
@@ -874,7 +715,7 @@
 
   const exportsObj = {
     EPS,
-    sub, add, scale, dot, cross, len, dist, distSq, normalize, rotate, clamp, normAngle, isAngleInArc,
+    sub, add, scale, dot, cross, len, dist, distSq, normalize, clamp, normAngle, isAngleInArc,
     buildDesignSpacePolygon,
     buildDesignSpaceEdges,
     getDesignSpaceBounds,
@@ -886,9 +727,10 @@
     signedDistanceToPolygon,
     distArcToSegment,
     distPointToArc,
-    buildEdgeDescriptor,
+    polygonToCircleNodes,
+    normalizeToCircleNodes,
+    computeCircleBitangent,
     computeFilletedPath,
-    solveVirtualFromOnCurve,
     distPointToPath,
     polygonSignedArea,
     samplePath,

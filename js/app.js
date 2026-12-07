@@ -1,8 +1,8 @@
 /**
- * Main Application Controller for LFAM Bridge CAD Workbench.
- * Manages state, undo/redo history, UI bindings, constraint modes
- * (Dead Stop / Auto-Curve / Loose), On-Curve Sticky Handles, Freehand Sketch,
- * Fit-to-Rules solver, weight optimizers, and CAD exports.
+ * Main Application Controller for LFAM Bridge CAD Workbench:
+ * - Circle-Tangent corners (>180° bends, sticky on-curve handles, individual node locking)
+ * - Freehand Sketch to Closest Fit + Looser Drawing + Fit to Rules (auto-added nodes & lines)
+ * - DCEL cavity-safe solid union, TPAC telemetry, optimizers & CAD exports
  */
 (function (root) {
   'use strict';
@@ -38,15 +38,9 @@
         rMin: Number(bead.lw.toFixed(2)),
         stepoverFactor: C.ASSIGNMENT_LIMITS.stepoverDefault,
         symmetry: true,
-
-        // Drag & Curve modes
-        constraintMode: 'dead_stop', // 'dead_stop' | 'auto_curve' | 'loose'
-        autoCurveEdges: false,       // Straight lines tend to stay straight, curving when required
-        onCurveHandles: true,        // Draggable corner points sit ON the rounded curve and stick!
         deadStopRadius: true,
         deadStopBox: true,
 
-        // Snapping & display
         snapBox: true,
         snapStepover: true,
         snapAlign: true,
@@ -63,6 +57,7 @@
         numLayers: initLayers,
         exportThicknessMm: Number((initLayers * bead.lh).toFixed(2)),
 
+        // Circle-tangent nodes: [{ cx, cy, turn: +1|-1, radius?, locked? }, ...]
         nodes: [],
       };
 
@@ -82,12 +77,10 @@
 
       this.computed.designSpacePoly = G.buildDesignSpacePolygon(this.state.designSpace);
       this.computed.designSpaceEdges = G.buildDesignSpaceEdges(this.computed.designSpacePoly);
-      this.state.nodes = C.TEMPLATES.warrenTruss.build(
-        this.state.designSpace,
-        this.state.lw,
-        this.state.rMin,
-        this.state.stepoverFactor
+      const rawTpl = C.TEMPLATES.warrenTruss.build(
+        this.state.designSpace, this.state.lw, this.state.rMin, this.state.stepoverFactor
       );
+      this.state.nodes = G.polygonToCircleNodes(rawTpl, this.state.rMin);
 
       this.recomputeAll(true);
       this.commitHistory('Initial Warren Truss Arch');
@@ -127,7 +120,7 @@
     }
 
     replaceAllNodes(nodes, label) {
-      this.state.nodes = K.cloneNodes(nodes);
+      this.state.nodes = K.cloneNodes(G.normalizeToCircleNodes(nodes, this.state.rMin));
       this.state.selectedNode = null;
       this.recomputeAll(true);
       this.commitHistory(label || 'Replace bridge');
@@ -176,6 +169,7 @@
     _restoreHistoryEntry(entry) {
       const data = JSON.parse(entry.snap);
       Object.assign(this.state, data);
+      this.state.nodes = G.normalizeToCircleNodes(this.state.nodes, this.state.rMin);
       this.state.exportThicknessMm = Number((this.state.numLayers * this.state.lh).toFixed(2));
       this.state.selectedNode = null;
       this.recomputeAll(true);
@@ -208,11 +202,11 @@
       if (drawBanner) {
         if (tool === 'draw') {
           drawBanner.classList.remove('hidden');
-          if (bannerText) bannerText.innerHTML = '<strong>Draw Loop (Loose):</strong> Click points freely; click green start point or press <kbd>Enter</kbd> to close. Use <em>Fit to Rules</em> anytime.';
+          if (bannerText) bannerText.innerHTML = '<strong>Draw Loop (Loose):</strong> Click points freely; click green start point or press <kbd>Enter</kbd> to close, then click <em>Fit to Rules</em> if needed.';
           if (finishBtn) finishBtn.classList.remove('hidden');
         } else if (tool === 'freehand') {
           drawBanner.classList.remove('hidden');
-          if (bannerText) bannerText.innerHTML = '<strong>Freehand Sketch:</strong> Hold &amp; drag inside the red box to sketch a bridge shape (auto-mirrors if Sym X is ON) — release to snap to closest valid design!';
+          if (bannerText) bannerText.innerHTML = '<strong>Freehand Sketch:</strong> Hold &amp; drag inside the red box to sketch a bridge shape (auto-mirrors if Symmetry X is ON) — release to fit to closest valid design!';
           if (finishBtn) finishBtn.classList.add('hidden');
         } else {
           drawBanner.classList.add('hidden');
@@ -221,20 +215,6 @@
       if (tool !== 'draw' && this.canvas) this.canvas.drawPoints = [];
       if (tool !== 'freehand' && this.canvas) this.canvas.freehandPoints = [];
       if (this.canvas) this.canvas.render();
-    }
-
-    setConstraintMode(mode) {
-      this.state.constraintMode = mode;
-      if (mode === 'auto_curve') {
-        this.state.autoCurveEdges = true;
-      }
-      this._syncInputsFromState();
-      const labels = {
-        dead_stop: 'Dead Stop mode: hard stops at r_min & design space edge',
-        auto_curve: 'Auto-Curve mode: bends lines & flexes corners smoothly to stay valid',
-        loose: 'Loose mode: sculpt freely, then click "Fit to Rules" to snap to a valid design',
-      };
-      this.showToast(labels[mode] || mode);
     }
 
     applyFreehandSketch(rawPts) {
@@ -251,8 +231,8 @@
       this.replaceAllNodes(res.nodes, 'Freehand sketch to closest fit');
       this.setTool('select');
       const details = [];
-      if (res.bevelsAdded > 0) details.push(`${res.bevelsAdded} short bevel line(s)`);
-      if (res.snappedCorners > 0) details.push(`${res.snappedCorners} corner(s) flush to box`);
+      if (res.nodesAdded > 0) details.push(`+${res.nodesAdded} helper corner(s)`);
+      if (res.snappedCorners > 0) details.push(`${res.snappedCorners} flush to box`);
       this.showToast(`Fitted freehand sketch (${res.nodes.length} corners${details.length ? ': ' + details.join(', ') : ''})`);
     }
 
@@ -261,16 +241,16 @@
       const res = K.fitDesignToRequirements(this.state.nodes, ctx);
       this.replaceAllNodes(res.nodes, 'Fit design to requirements');
       const parts = [];
-      if (res.bevelsAdded > 0) parts.push(`added ${res.bevelsAdded} short bevel line(s)`);
-      if (res.clampedCount > 0) parts.push(`pulled ${res.clampedCount} node(s) inside box`);
-      if (res.snappedCorners > 0) parts.push(`snapped ${res.snappedCorners} corner(s) flush`);
+      if (res.nodesAdded > 0) parts.push(`added ${res.nodesAdded} helper node(s)`);
+      if (res.movedCount > 0) parts.push(`adjusted ${res.movedCount} unlocked node(s)`);
+      if (res.snappedCorners > 0) parts.push(`snapped ${res.snappedCorners} flush`);
       this.showToast(res.valid
-        ? `Snapped to nearest valid design${parts.length ? ' (' + parts.join(', ') + ')' : ''}!`
-        : `Adjusted toward requirements (${parts.join(', ') || 'check red highlights'})`);
+        ? `Fitted to nearest valid design${parts.length ? ' (' + parts.join(', ') + ')' : ''}!`
+        : `Adjusted toward requirements (${parts.join(', ') || 'unlock constrained nodes if needed'})`);
     }
 
     // =========================================================================
-    // NODE & SEGMENT EDITING
+    // CORNER SELECTION, LOCKING, FLIPPING & EDITING
     // =========================================================================
 
     selectNode(index) {
@@ -279,11 +259,65 @@
       if (this.canvas) this.canvas.render();
     }
 
+    toggleLockNode(index) {
+      if (index === null || index < 0 || index >= this.state.nodes.length) return;
+      const nodes = K.cloneNodes(this.state.nodes);
+      const nextLocked = !nodes[index].locked;
+      if (nextLocked) nodes[index].locked = true;
+      else delete nodes[index].locked;
+
+      if (this.state.symmetry) {
+        const m = K.analyzeSymmetry(nodes).mirrorMap[index];
+        if (m >= 0 && m !== index) {
+          if (nextLocked) nodes[m].locked = true;
+          else delete nodes[m].locked;
+        }
+      }
+      this.state.nodes = nodes;
+      this.recomputeAll(true);
+      this.commitHistory(nextLocked ? `Lock corner ${index}` : `Unlock corner ${index}`);
+      this._updateUI();
+      this.canvas.render();
+      this.showToast(nextLocked ? `Locked corner ${index} in place` : `Unlocked corner ${index}`);
+    }
+
+    unlockAllNodes() {
+      const nodes = K.cloneNodes(this.state.nodes);
+      let count = 0;
+      for (const nd of nodes) {
+        if (nd.locked) { delete nd.locked; count++; }
+      }
+      if (count === 0) { this.showToast('No corners are currently locked'); return; }
+      this.state.nodes = nodes;
+      this.recomputeAll(true);
+      this.commitHistory('Unlock all corners');
+      this._updateUI();
+      this.canvas.render();
+      this.showToast(`Unlocked ${count} corner(s)`);
+    }
+
+    flipBendSelectedNode() {
+      const idx = this.state.selectedNode;
+      if (idx === null) return;
+      const nodes = K.cloneNodes(this.state.nodes);
+      nodes[idx].turn = nodes[idx].turn === 1 ? -1 : 1;
+      if (this.state.symmetry) {
+        const m = K.analyzeSymmetry(nodes).mirrorMap[idx];
+        if (m >= 0 && m !== idx) nodes[m].turn = nodes[idx].turn;
+      }
+      this.state.nodes = nodes;
+      this.recomputeAll(true);
+      this.commitHistory('Flip corner bend direction');
+      this._updateUI();
+      this.canvas.render();
+    }
+
     nudgeSelectedNode(dx, dy) {
       const idx = this.state.selectedNode;
       if (idx === null) return;
-      const hp = this.canvas.getNodeHandlePoint(idx);
-      const target = { x: hp.x + dx, y: hp.y + dy };
+      if (this.state.nodes[idx].locked) { this.showToast('Corner is locked (press L to unlock)'); return; }
+      const cur = this.state.nodes[idx];
+      const target = { x: cur.cx + dx, y: cur.cy + dy };
       const ctx = this.canvas._buildConstraintContext();
       ctx.snapBox = false; ctx.snapStepover = false; ctx.snapAlign = false; ctx.snapGrid = false;
       const mirrorMap = this.state.symmetry ? K.analyzeSymmetry(this.state.nodes).mirrorMap : null;
@@ -299,14 +333,23 @@
       const nodes = K.cloneNodes(this.state.nodes);
       const n = nodes.length;
       if (n < 3) return;
-      const a = nodes[edgeIndex];
-      const b = nodes[(edgeIndex + 1) % n];
+      const path = this.computed.path;
+      const seg = path && path.primitives.find(p => p.type === 'line' && p.edgeIndex === edgeIndex);
+      const a = seg ? seg.a : { x: nodes[edgeIndex].cx, y: nodes[edgeIndex].cy };
+      const b = seg ? seg.b : { x: nodes[(edgeIndex + 1) % n].cx, y: nodes[(edgeIndex + 1) % n].cy };
       const cp = G.closestPointOnSegment(worldPt, a, b);
-      const newPt = { x: cp.x, y: cp.y };
-      delete nodes[edgeIndex].bend;
+      const dir = G.normalize(G.sub(b, a));
+      const turn = nodes[edgeIndex].turn || -1;
+      // Place circle center inset by rMin on the turn side so newly inserted corner sits cleanly ON the clicked edge!
+      const nSide = turn > 0 ? { x: -dir.y, y: dir.x } : { x: dir.y, y: -dir.x };
+      const newNode = {
+        cx: cp.x + nSide.x * this.state.rMin,
+        cy: cp.y + nSide.y * this.state.rMin,
+        turn,
+      };
 
       if (!this.state.symmetry) {
-        nodes.splice(edgeIndex + 1, 0, newPt);
+        nodes.splice(edgeIndex + 1, 0, newNode);
         this.state.nodes = nodes;
         this.selectNode(edgeIndex + 1);
       } else {
@@ -314,66 +357,75 @@
         const mA = sym.mirrorMap[edgeIndex];
         const mB = sym.mirrorMap[(edgeIndex + 1) % n];
         if (mA === (edgeIndex + 1) % n && mB === edgeIndex) {
-          if (Math.abs(newPt.x) < 12) {
-            nodes.splice(edgeIndex + 1, 0, { x: 0, y: newPt.y });
+          if (Math.abs(newNode.cx) < 12) {
+            nodes.splice(edgeIndex + 1, 0, { cx: 0, cy: newNode.cy, turn });
             this.state.nodes = nodes;
             this.selectNode(edgeIndex + 1);
           } else {
             const dirX = Math.sign(b.x - a.x) || 1;
-            const xAbs = Math.abs(newPt.x);
-            nodes.splice(edgeIndex + 1, 0, { x: -dirX * xAbs, y: newPt.y }, { x: dirX * xAbs, y: newPt.y });
+            const xAbs = Math.abs(newNode.cx);
+            nodes.splice(edgeIndex + 1, 0, { cx: -dirX * xAbs, cy: newNode.cy, turn }, { cx: dirX * xAbs, cy: newNode.cy, turn });
             this.state.nodes = nodes;
             this.selectNode(edgeIndex + 1);
           }
         } else {
           const mirEdge = K.findMirroredEdgeIndex(edgeIndex, n, sym.mirrorMap);
-          if (mirEdge >= 0) delete nodes[mirEdge].bend;
-          const mirPt = { x: -newPt.x, y: newPt.y };
+          const mirNode = { cx: -newNode.cx, cy: newNode.cy, turn };
           if (mirEdge !== -1 && mirEdge !== edgeIndex) {
             if (mirEdge > edgeIndex) {
-              nodes.splice(mirEdge + 1, 0, mirPt);
-              nodes.splice(edgeIndex + 1, 0, newPt);
+              nodes.splice(mirEdge + 1, 0, mirNode);
+              nodes.splice(edgeIndex + 1, 0, newNode);
               this.state.nodes = nodes;
               this.selectNode(edgeIndex + 1);
             } else {
-              nodes.splice(edgeIndex + 1, 0, newPt);
-              nodes.splice(mirEdge + 1, 0, mirPt);
+              nodes.splice(edgeIndex + 1, 0, newNode);
+              nodes.splice(mirEdge + 1, 0, mirNode);
               this.state.nodes = nodes;
               this.selectNode(edgeIndex + 2);
             }
           } else {
-            nodes.splice(edgeIndex + 1, 0, newPt);
-            this.state.nodes = K.enforceXSymmetry(nodes, newPt.x <= 0 ? 'left' : 'right');
+            nodes.splice(edgeIndex + 1, 0, newNode);
+            this.state.nodes = K.enforceXSymmetry(nodes, newNode.cx <= 0 ? 'left' : 'right', this.state.rMin);
             this.selectNode(null);
           }
         }
       }
 
       this.recomputeAll(true);
-      this.commitHistory('Insert node');
+      this.commitHistory('Insert corner');
       this._updateUI();
       this.canvas.render();
-      this.showToast('Added node on segment');
+      this.showToast('Added corner on segment');
     }
 
     insertNodeClosest(worldPt) {
-      const nodes = this.state.nodes;
+      const path = this.computed.path;
       let bestEdge = 0, bestD = Infinity;
-      for (let i = 0; i < nodes.length; i++) {
-        const d = G.distPointToSegment(worldPt, nodes[i], nodes[(i + 1) % nodes.length]);
-        if (d < bestD) { bestD = d; bestEdge = i; }
+      if (path && path.primitives) {
+        for (const prim of path.primitives) {
+          if (prim.type === 'line') {
+            const d = G.distPointToSegment(worldPt, prim.a, prim.b);
+            if (d < bestD) { bestD = d; bestEdge = prim.edgeIndex; }
+          }
+        }
       }
       this.insertNodeOnEdge(bestEdge, worldPt);
     }
 
     deleteNode(index) {
       const nodes = K.cloneNodes(this.state.nodes);
+      if (nodes[index] && nodes[index].locked) {
+        this.showToast('Unlock corner first (press L) before deleting');
+        return;
+      }
       const n = nodes.length;
       const toRemove = new Set([index]);
       if (this.state.symmetry) {
-        const sym = K.analyzeSymmetry(nodes);
-        const mir = sym.mirrorMap[index];
-        if (mir >= 0) toRemove.add(mir);
+        const mir = K.analyzeSymmetry(nodes).mirrorMap[index];
+        if (mir >= 0) {
+          if (nodes[mir].locked) { this.showToast('Mirrored corner is locked'); return; }
+          toRemove.add(mir);
+        }
       }
       if (n - toRemove.size < 3) {
         this.showToast('Closed loop requires at least 3 corners');
@@ -390,14 +442,16 @@
     snapSelectedNodeFlushToBox() {
       const idx = this.state.selectedNode;
       if (idx === null) return;
+      if (this.state.nodes[idx].locked) { this.showToast('Corner is locked'); return; }
       const ctx = this.canvas._buildConstraintContext();
       ctx.snapBox = true; ctx.snapStepover = false; ctx.snapAlign = false; ctx.snapGrid = false;
       ctx.snapThresholdMm = Math.max(40, this.state.lw * 4);
       const mirrorMap = this.state.symmetry ? K.analyzeSymmetry(this.state.nodes).mirrorMap : null;
-      const snap = K.computeVertexSnap(this.state.nodes, idx, this.state.nodes[idx], ctx, mirrorMap);
+      const cur = this.state.nodes[idx];
+      const snap = K.computeCircleSnap(this.state.nodes, idx, { x: cur.cx, y: cur.cy }, ctx, mirrorMap);
       if (snap.snapInfo && (snap.snapInfo.type === 'box-corner' || snap.snapInfo.type === 'box-edge')) {
-        const cand = K.applyVertexMove(this.state.nodes, idx, snap.pos, this.state.symmetry, mirrorMap);
-        if (this.state.constraintMode === 'loose' || K.evaluateHardConstraints(cand, ctx).valid) {
+        const cand = K.applyCircleMove(this.state.nodes, idx, snap.center, this.state.symmetry, mirrorMap, this.state.rMin);
+        if (cand && (ctx.looseMode || K.evaluateHardConstraints(cand, ctx).valid)) {
           this.state.nodes = cand;
           this.recomputeAll(true);
           this.commitHistory('Snap corner flush to box');
@@ -606,8 +660,6 @@
       setVal('ds-bot-depth', st.designSpace.bottomDepth);
       document.getElementById('trapezoid-fields').classList.toggle('hidden', !st.designSpace.hasTrapezoid);
 
-      setChk('opt-oncurve-handles', st.onCurveHandles);
-      setChk('opt-autocurve-edges', st.autoCurveEdges);
       setChk('opt-snap-box', st.snapBox);
       setChk('opt-snap-so', st.snapStepover);
       setChk('opt-snap-align', st.snapAlign);
@@ -621,10 +673,7 @@
       setChk('opt-show-dims', st.showDimensions);
 
       document.getElementById('btn-symmetry').classList.toggle('active', st.symmetry);
-      document.getElementById('btn-autocurve-lines').classList.toggle('active', st.autoCurveEdges);
-      document.getElementById('mode-deadstop').classList.toggle('active', st.constraintMode === 'dead_stop');
-      document.getElementById('mode-autocurve').classList.toggle('active', st.constraintMode === 'auto_curve');
-      document.getElementById('mode-loose').classList.toggle('active', st.constraintMode === 'loose');
+      document.getElementById('btn-deadstop').classList.toggle('active', st.deadStopRadius || st.deadStopBox);
 
       document.querySelectorAll('#so-presets button').forEach(btn => {
         btn.classList.toggle('active', Math.abs(Number(btn.dataset.so) - st.stepoverFactor) < 0.005);
@@ -645,10 +694,17 @@
       bar.classList.remove('hidden');
       const node = this.state.nodes[idx];
       const corner = this.computed.path && this.computed.path.corners[idx];
-      const pt = (this.state.onCurveHandles && corner && corner.curvePt) ? corner.curvePt : node;
-      const effR = (typeof node.radius === 'number' && node.radius > 0) ? node.radius : this.state.rMin;
+      const pt = (corner && corner.curvePt) ? corner.curvePt : { x: node.cx, y: node.cy };
+      const effR = K.effRadius(node, this.state.rMin);
+      const deg = corner && corner.sweepDeg ? `${corner.sweepDeg.toFixed(0)}°` : '';
 
-      document.getElementById('node-title').textContent = `Corner ${idx}`;
+      document.getElementById('node-title').textContent = `C${idx}${deg ? ' · ' + deg : ''}`;
+      const lockBtn = document.getElementById('btn-node-lock');
+      if (lockBtn) {
+        lockBtn.textContent = node.locked ? '🔒 Locked' : '🔓 Lock';
+        lockBtn.classList.toggle('locked', !!node.locked);
+      }
+
       const xIn = document.getElementById('node-x');
       const yIn = document.getElementById('node-y');
       const rIn = document.getElementById('node-r');
@@ -730,14 +786,8 @@
 
       on('tool-select', 'click', () => this.setTool('select'));
       on('tool-add', 'click', () => this.setTool('add'));
-      on('tool-draw', 'click', () => {
-        this.setTool('draw');
-        this.canvas.drawPoints = [];
-      });
-      on('tool-freehand', 'click', () => {
-        this.setTool('freehand');
-        this.canvas.freehandPoints = [];
-      });
+      on('tool-draw', 'click', () => { this.setTool('draw'); this.canvas.drawPoints = []; });
+      on('tool-freehand', 'click', () => { this.setTool('freehand'); this.canvas.freehandPoints = []; });
       on('tool-pan', 'click', () => this.setTool('pan'));
       on('btn-finish-draw', 'click', () => this.canvas.finishDrawingLoop());
       on('btn-cancel-draw', 'click', () => this.setTool('select'));
@@ -745,7 +795,7 @@
       on('btn-symmetry', 'click', () => {
         this.state.symmetry = !this.state.symmetry;
         if (this.state.symmetry && this.state.nodes.length >= 3) {
-          this.state.nodes = K.enforceXSymmetry(this.state.nodes, 'left');
+          this.state.nodes = K.enforceXSymmetry(this.state.nodes, 'left', this.state.rMin);
           this.recomputeAll(true);
           this.commitHistory('Enable X-Symmetry');
           this.showToast('X-Symmetry ON');
@@ -757,30 +807,25 @@
         this.canvas.render();
       });
 
-      // Constraint Mode Segmented Buttons
-      on('mode-deadstop', 'click', () => this.setConstraintMode('dead_stop'));
-      on('mode-autocurve', 'click', () => this.setConstraintMode('auto_curve'));
-      on('mode-loose', 'click', () => this.setConstraintMode('loose'));
-
-      // Auto-Bend Straight Lines toggle
-      on('btn-autocurve-lines', 'click', () => {
-        this.state.autoCurveEdges = !this.state.autoCurveEdges;
+      on('btn-deadstop', 'click', () => {
+        const next = !(this.state.deadStopRadius || this.state.deadStopBox);
+        this.state.deadStopRadius = next;
+        this.state.deadStopBox = next;
         this._syncInputsFromState();
-        this.showToast(this.state.autoCurveEdges
-          ? 'Auto-Bend ON: lines tend to stay straight, curving only when needed'
-          : 'Auto-Bend OFF: segments stay straight');
+        this.showToast(next ? 'Dead Stop ON (hard stops at r_min & box)' : 'Dead Stop OFF (loose editing — use Fit to Rules anytime)');
       });
 
       on('btn-undo', 'click', () => this.undo());
       on('btn-redo', 'click', () => this.redo());
       on('btn-fit', 'click', () => this.canvas.fitView());
       on('btn-fit-rules', 'click', () => this.runFitToRequirements());
+      on('btn-unlock-all', 'click', () => this.unlockAllNodes());
 
       on('select-template', 'change', (e) => {
         const key = e.target.value;
         if (!key || !C.TEMPLATES[key]) return;
         const pts = C.TEMPLATES[key].build(this.state.designSpace, this.state.lw, this.state.rMin, this.state.stepoverFactor);
-        this.replaceAllNodes(pts, `Load ${C.TEMPLATES[key].name}`);
+        this.replaceAllNodes(G.polygonToCircleNodes(pts, this.state.rMin), `Load ${C.TEMPLATES[key].name}`);
         this.canvas.fitView();
         e.target.value = '';
         this.showToast(`Loaded template: ${C.TEMPLATES[key].name}`);
@@ -795,22 +840,16 @@
         this._updateUI();
         this.canvas.render();
         this.showToast(res.snappedCount > 0
-          ? `Snapped ${res.snappedCount} outer corner(s) flush to design space!`
+          ? `Snapped ${res.snappedCount} unlocked outer corner(s) flush to design space!`
           : 'Outer corners are already flush with design space');
       });
 
       on('btn-export-step', 'click', () => this.exportFile('step'));
       const exportMenu = document.getElementById('export-menu');
-      on('btn-export-more', 'click', (e) => {
-        e.stopPropagation();
-        exportMenu.classList.toggle('hidden');
-      });
+      on('btn-export-more', 'click', (e) => { e.stopPropagation(); exportMenu.classList.toggle('hidden'); });
       document.addEventListener('click', () => exportMenu.classList.add('hidden'));
       exportMenu.querySelectorAll('button[data-export]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          exportMenu.classList.add('hidden');
-          this.exportFile(btn.dataset.export);
-        });
+        btn.addEventListener('click', () => { exportMenu.classList.add('hidden'); this.exportFile(btn.dataset.export); });
       });
 
       on('input-load-json', 'change', (e) => {
@@ -823,6 +862,7 @@
             const loaded = parsed.state || parsed;
             if (!Array.isArray(loaded.nodes) || loaded.nodes.length < 3) throw new Error('Invalid project file');
             Object.assign(this.state, loaded);
+            this.state.nodes = G.normalizeToCircleNodes(this.state.nodes, this.state.rMin);
             this.state.selectedNode = null;
             this.recomputeAll(true);
             this.commitHistory('Load project JSON');
@@ -838,31 +878,33 @@
         e.target.value = '';
       });
 
-      // Selected Corner Inspector
+      // Selected Corner Inspector (edits shift the circle center by delta of on-curve point!)
       const updateSelectedCoord = () => {
         const idx = this.state.selectedNode;
         if (idx === null) return;
+        if (this.state.nodes[idx].locked) { this.showToast('Corner is locked'); this._updateNodeInspector(); return; }
         const nx = parseFloat(document.getElementById('node-x').value);
         const ny = parseFloat(document.getElementById('node-y').value);
         if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+        const curCurve = this.canvas.getOnCurveHandlePoint(idx);
+        const curNode = this.state.nodes[idx];
+        const newCenter = { x: curNode.cx + (nx - curCurve.x), y: curNode.cy + (ny - curCurve.y) };
         const mirrorMap = this.state.symmetry ? K.analyzeSymmetry(this.state.nodes).mirrorMap : null;
-        if (this.state.onCurveHandles) {
-          const origCurvePts = this.computed.path.corners.map(c => c.curvePt || c.vertex);
-          const ctx = this.canvas._buildConstraintContext();
-          this.state.nodes = K.applyOnCurveCornerMove(this.state.nodes, origCurvePts, idx, { x: nx, y: ny }, ctx, mirrorMap);
-        } else {
-          this.state.nodes = K.applyVertexMove(this.state.nodes, idx, { x: nx, y: ny }, this.state.symmetry, mirrorMap);
+        const moved = K.applyCircleMove(this.state.nodes, idx, newCenter, this.state.symmetry, mirrorMap, this.state.rMin);
+        if (moved) {
+          this.state.nodes = moved;
+          this.recomputeAll(true);
+          this.commitHistory('Edit corner coordinates');
+          this._updateUI();
+          this.canvas.render();
         }
-        this.recomputeAll(true);
-        this.commitHistory('Edit corner coordinates');
-        this._updateUI();
-        this.canvas.render();
       };
       on('node-x', 'change', updateSelectedCoord);
       on('node-y', 'change', updateSelectedCoord);
       on('node-r', 'change', (e) => {
         const idx = this.state.selectedNode;
         if (idx === null) return;
+        if (this.state.nodes[idx].locked) { this.showToast('Corner is locked'); this._updateNodeInspector(); return; }
         const rVal = Math.max(this.state.rMin, parseFloat(e.target.value) || this.state.rMin);
         const nodes = K.cloneNodes(this.state.nodes);
         nodes[idx].radius = rVal;
@@ -871,8 +913,8 @@
           if (m >= 0) nodes[m].radius = rVal;
         }
         const ctx = this.canvas._buildConstraintContext();
-        if (this.state.constraintMode !== 'loose' && ctx.deadStopRadius && !K.evaluateHardConstraints(nodes, ctx).valid) {
-          this.showToast('Radius too large for adjacent segment lengths');
+        if (!ctx.looseMode && ctx.deadStopRadius && !K.evaluateHardConstraints(nodes, ctx).valid) {
+          this.showToast('Radius too large for neighboring corners');
           this._updateNodeInspector();
           return;
         }
@@ -882,6 +924,10 @@
         this._updateUI();
         this.canvas.render();
       });
+      on('btn-node-lock', 'click', () => {
+        if (this.state.selectedNode !== null) this.toggleLockNode(this.state.selectedNode);
+      });
+      on('btn-node-flip', 'click', () => this.flipBendSelectedNode());
       on('btn-node-snap-box', 'click', () => this.snapSelectedNodeFlushToBox());
       on('btn-node-reset-r', 'click', () => {
         const idx = this.state.selectedNode;
@@ -1002,9 +1048,7 @@
       on('btn-opt-lw', 'click', () => this.runOptimizeLineWidth());
       on('btn-compare-nozzles', 'click', () => this.openNozzleComparisonModal());
       on('btn-close-nozzle-modal', 'click', () => document.getElementById('modal-nozzles').classList.add('hidden'));
-      on('modal-nozzles', 'click', (e) => {
-        if (e.target.id === 'modal-nozzles') e.target.classList.add('hidden');
-      });
+      on('modal-nozzles', 'click', (e) => { if (e.target.id === 'modal-nozzles') e.target.classList.add('hidden'); });
 
       const updateDS = () => {
         this.state.designSpace = {
@@ -1034,15 +1078,12 @@
       const bindToggle = (id, key, rerender) => {
         on(id, 'change', (e) => {
           this.state[key] = e.target.checked;
-          if (key === 'autoCurveEdges') {
-            document.getElementById('btn-autocurve-lines').classList.toggle('active', this.state.autoCurveEdges);
+          if (key === 'deadStopRadius' || key === 'deadStopBox') {
+            document.getElementById('btn-deadstop').classList.toggle('active', this.state.deadStopRadius || this.state.deadStopBox);
           }
-          if (key === 'onCurveHandles') this._updateNodeInspector();
           if (rerender) this.canvas.render();
         });
       };
-      bindToggle('opt-oncurve-handles', 'onCurveHandles', true);
-      bindToggle('opt-autocurve-edges', 'autoCurveEdges', false);
       bindToggle('opt-snap-box', 'snapBox', false);
       bindToggle('opt-snap-so', 'snapStepover', false);
       bindToggle('opt-snap-align', 'snapAlign', false);
