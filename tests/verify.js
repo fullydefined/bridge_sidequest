@@ -367,5 +367,169 @@ test('All HTML <link> and <script> relative assets exist for GitHub Pages', () =
   }
 });
 
+// 12. Multi-Cavity Truss Boolean Union (reproducing user's screenshot — NO cavity may fill solid!)
+test('DCEL boolean union NEVER fills hollow truss cavities even with multiple touching pinch walls', () => {
+  const lw = 9.78;
+  const rMin = 9.78;
+  const so = 0.85 * lw; // 8.31 mm
+  // Multi-bay bridge loop with touching double-walls at top center AND left/right top chords
+  // creating 3+ distinct pinched-off hollow cavities (just like the user's screenshot!)
+  const nodes = [
+    { x: -335, y: 145 },
+    { x:  335, y: 145 },
+    { x:  335, y:   6 },
+    { x:  255, y:   6 },
+    { x:  212, y: -44 },
+    { x:  175, y: 145 - so },        // right-mid top wall touching top chord at exact SO!
+    { x:  135, y: 145 - so },
+    { x:  105, y: -44 },
+    { x:    0, y: 145 - so + 10.5 }, // sharp center V-peak whose rounded arc kisses top chord at SO!
+    { x: -105, y: -44 },
+    { x: -135, y: 145 - so },
+    { x: -175, y: 145 - so },        // left-mid top wall touching top chord at exact SO!
+    { x: -212, y: -44 },
+    { x: -255, y:   6 },
+    { x: -335, y:   6 },
+  ];
+  const path = G.computeFilletedPath(nodes, rMin, { clampForRender: true });
+  const union = BU.computeSolidUnion(path, lw, { maxArcDeg: 8.0 });
+
+  assert(union.bodies.length >= 1, 'Must produce at least 1 solid body');
+  const totalHoles = union.bodies.reduce((s, b) => s + b.holes.length, 0);
+  assert(totalHoles >= 3, `Expected >= 3 hollow truss cavities preserved as holes, got ${totalHoles}`);
+  const maxPossibleArea = path.totalLength * lw * 1.03;
+  assert(union.totalAreaMm2 <= maxPossibleArea,
+    `Solid area (${union.totalAreaMm2.toFixed(0)} mm^2) exceeded L*Lw (${maxPossibleArea.toFixed(0)} mm^2) — a hollow cavity was filled!`);
+
+  const step = E.exportSTEP(path, lw, 50, { name: 'multi_cavity_truss', union });
+  const mf = E.verifyStepManifold(step);
+  assert.strictEqual(mf.ok, true, `Multi-cavity truss STEP must be 100% manifold (${mf.error})`);
+});
+
+// 13. On-Curve Sticky Corner Handles (moving a neighbor keeps stationary corner glued on curve!)
+test('On-curve corner handles stay ON the centerline curve and stick when neighbor moves', () => {
+  const lw = 10.0;
+  const rMin = 12.0;
+  const dsPoly = G.buildDesignSpacePolygon(C.DEFAULT_DESIGN_SPACE);
+  const dsEdges = G.buildDesignSpaceEdges(dsPoly);
+  const nodes = [
+    { x: -180, y: 130 },
+    { x:  180, y: 130 },
+    { x:  180, y:  20 },
+    { x:    0, y:  95 },
+    { x: -180, y:  20 },
+  ];
+  const origPath = G.computeFilletedPath(nodes, rMin, { clampForRender: false });
+  const origCurvePts = origPath.corners.map(c => c.curvePt);
+  // Corner 3 is center peak; drag corner 2 left by 40 mm while keeping corner 3's curvePt sticky!
+  const ctx = {
+    lw, rMin, stepoverFactor: 0.85, symmetry: false,
+    constraintMode: 'dead_stop', onCurveHandles: true, autoCurveEdges: false,
+    deadStopRadius: true, deadStopBox: true,
+    snapBox: false, snapStepover: false, snapAlign: false, snapGrid: false,
+    designSpacePoly: dsPoly, designSpaceEdges: dsEdges,
+  };
+  const target2 = { x: origCurvePts[2].x - 40, y: origCurvePts[2].y + 15 };
+  const res = K.solveVertexDrag(nodes, 2, target2, ctx, null);
+  const newPath = res.path;
+  // Corner 3 (neighbor of dragged corner 2) must stay STUCK to its original on-curve location!
+  const drift3 = G.dist(newPath.corners[3].curvePt, origCurvePts[3]);
+  assert(drift3 < 0.2, `Stationary neighbor corner 3 drifted ${drift3.toFixed(3)} mm instead of sticking on curve!`);
+});
+
+// 14. Auto-Curve Straight Lines (tend to be straight, curve only when required!)
+test('Curved-edge arc fillets & Auto-Curve bends edge around reflex corner and stays straight when clear', () => {
+  const dsPoly = G.buildDesignSpacePolygon(C.DEFAULT_DESIGN_SPACE);
+  const dsEdges = G.buildDesignSpaceEdges(dsPoly);
+  const lw = 10.0;
+  const rMin = 10.0;
+  const ctx = {
+    lw, rMin, stepoverFactor: 0.85, symmetry: false,
+    constraintMode: 'auto_curve', autoCurveEdges: true,
+    deadStopRadius: true, deadStopBox: true, deadStopSelfCross: true,
+    designSpacePoly: dsPoly, designSpaceEdges: dsEdges,
+  };
+
+  // Straight edge between (310, 8) and (215, -42) clips the reflex shelf corner (267.5, 0)!
+  const clippingNodes = [
+    { x: -310, y: 135 },
+    { x:  310, y: 135 },
+    { x:  310, y:   8 },
+    { x:  215, y: -42 },
+    { x: -215, y: -42 },
+    { x: -265, y:   8 },
+    { x: -310, y:   8 },
+  ];
+  const chkBefore = K.evaluateHardConstraints(clippingNodes, ctx);
+  assert.strictEqual(chkBefore.valid, false, 'Straight edge should clip reflex corner (267.5, 0)');
+
+  const ac = K.tryAutoCurveEdges(clippingNodes, [2], ctx, null);
+  assert.strictEqual(ac.valid, true, 'Auto-Curve must bow edge 2 smoothly to clear reflex corner!');
+  assert.strictEqual(ac.curved, true, 'Auto-Curve must report curved=true');
+  assert(Math.abs(ac.nodes[2].bend) > 0.05, 'Edge 2 should acquire non-zero arc bend');
+
+  // Verify exact DXF & manifold STEP export with curved edge arcs!
+  const curvedPath = G.computeFilletedPath(ac.nodes, rMin, { clampForRender: false });
+  assert.strictEqual(curvedPath.valid, true, 'Curved-edge path must satisfy r_min');
+  const dxf = E.exportCenterlineDXF(curvedPath, dsPoly);
+  assert(dxf.includes('ARC') && !dxf.includes('NaN'), 'Curved edge exports cleanly as DXF ARC');
+  const union = BU.computeSolidUnion(curvedPath, lw, { maxArcDeg: 8.0 });
+  const step = E.exportSTEP(curvedPath, lw, 50, { name: 'curved_edge', union });
+  assert.strictEqual(E.verifyStepManifold(step).ok, true, 'Curved-edge STEP must be 100% manifold');
+
+  // Now move node 3 well inside where straight works -> Auto-Curve MUST relax back to straight (bend=0)!
+  const clearNodes = K.cloneNodes(ac.nodes);
+  clearNodes[2] = { x: 260, y: 10 };
+  const acClear = K.tryAutoCurveEdges(clearNodes, [2], ctx, null);
+  assert.strictEqual(acClear.valid, true);
+  assert.strictEqual(acClear.curved, false, 'Should relax back to straight when straight is valid!');
+  assert(!acClear.nodes[2].bend, 'Edge bend must reset to 0 (straight)');
+});
+
+// 15. Freehand Sketch to Closest Fit & Fit-to-Requirements (adding shorter bevel lines!)
+test('Freehand sketch & Fit-to-Requirements repairs out-of-box sharp spikes with shorter bevel lines', () => {
+  const dsPoly = G.buildDesignSpacePolygon(C.DEFAULT_DESIGN_SPACE);
+  const dsEdges = G.buildDesignSpaceEdges(dsPoly);
+  const lw = 9.78;
+  const rMin = 9.78;
+  const ctx = {
+    lw, rMin, stepoverFactor: 0.85, symmetry: true,
+    deadStopRadius: true, deadStopBox: true,
+    snapBox: true, snapStepover: false, snapAlign: false, snapGrid: false,
+    designSpacePoly: dsPoly, designSpaceEdges: dsEdges,
+  };
+
+  // Messy hand-drawn half-bridge stroke with points outside box and an acute 30° spike!
+  const rawFreehand = [
+    { x: 0, y: 168 },      // Outside top of box!
+    { x: -80, y: 155 },
+    { x: -200, y: 148 },
+    { x: -355, y: 142 },   // Outside left of box!
+    { x: -350, y: -5 },    // Below left shelf!
+    { x: -260, y: 5 },
+    { x: -210, y: -62 },   // Below bottom trapezoid!
+    { x: -100, y: -42 },
+    { x: -30, y: 115 },    // Sharp spike!
+    { x: 0, y: -35 },
+  ];
+  const res = K.fitFreehandToClosestDesign(rawFreehand, ctx);
+  assert(res && res.nodes && res.nodes.length >= 4, 'Freehand fit returned closed loop');
+  const fittedPath = G.computeFilletedPath(res.nodes, rMin, { clampForRender: false });
+  const fittedBox = G.checkPathInsideDesignSpace(fittedPath, dsPoly, lw, 0.08);
+  assert.strictEqual(fittedPath.valid, true, 'Fitted freehand loop satisfies r_min');
+  assert.strictEqual(fittedBox.inside, true, `Fitted freehand loop fits inside design space (minClearance=${fittedBox.minClearance.toFixed(2)})`);
+  const union = BU.computeSolidUnion(fittedPath, lw, { maxArcDeg: 9.0 });
+  const step = E.exportSTEP(fittedPath, lw, 50, { name: 'freehand_fit', union });
+  assert.strictEqual(E.verifyStepManifold(step).ok, true, 'Fitted freehand STEP is manifold');
+});
+
+// 16. Sidebar scroll CSS regression check
+test('Right sidebar CSS allows vertical scrolling (flex-shrink: 0 on .panel)', () => {
+  const css = fs.readFileSync(path.resolve(__dirname, '..', 'css', 'styles.css'), 'utf8');
+  assert(/\.sidebar\s*\{[^}]*overflow-y:\s*auto/.test(css), '.sidebar must have overflow-y: auto');
+  assert(/\.sidebar\s*\{[^}]*min-height:\s*0/.test(css), '.sidebar must have min-height: 0');
+  assert(/\.panel\s*\{[^}]*flex-shrink:\s*0/.test(css), '.panel must have flex-shrink: 0 so panels do not squish instead of scrolling');
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);
 process.exit(failed > 0 ? 1 : 0);

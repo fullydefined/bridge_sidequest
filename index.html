@@ -27,9 +27,13 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
           <span>Add Node</span>
         </button>
-        <button id="tool-draw" class="btn-tool" title="Draw New Closed Loop from Scratch">
+        <button id="tool-draw" class="btn-tool" title="Click points loosely to draw a new closed loop">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
-          <span>Draw Loop</span>
+          <span>Draw</span>
+        </button>
+        <button id="tool-freehand" class="btn-tool" title="Freehand sketch a bridge shape and auto-fit to closest valid LFAM design">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17c3-6 6-10 9-5s6 3 9-7"/></svg>
+          <span>Freehand</span>
         </button>
         <button id="tool-pan" class="btn-tool" title="Pan View (or hold Space / Middle-click)">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 11V6a2 2 0 0 0-4 0v4M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8l-1.5-1.5a2 2 0 0 0-2.8 2.8L7 21h10a4 4 0 0 0 4-4v-5a2 2 0 0 0-3-1z"/></svg>
@@ -42,11 +46,15 @@
       <div class="toolbar-group">
         <button id="btn-symmetry" class="btn-toggle active" title="Mirror edits symmetrically across X = 0">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="2" x2="12" y2="22" stroke-dasharray="3 2"/><polygon points="4,17 9,7 9,17"/><polygon points="20,17 15,7 15,17" fill="currentColor" fill-opacity="0.25"/></svg>
-          <span>Symmetry X</span>
+          <span>Sym X</span>
         </button>
-        <button id="btn-deadstop" class="btn-toggle active" title="Hard dead-stop preventing drags past min turning radius or box edge">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><circle cx="12" cy="16" r="0.8" fill="currentColor"/></svg>
-          <span>Dead Stop</span>
+        <div class="seg-control" title="Drag constraint mode: Dead Stop blocks invalid moves; Auto-Curve bends lines/neighbors to keep it valid; Loose lets you sculpt freely then Fit to Rules">
+          <button id="mode-deadstop" class="seg-btn active" data-mode="dead_stop">Dead Stop</button>
+          <button id="mode-autocurve" class="seg-btn" data-mode="auto_curve">Auto-Curve</button>
+          <button id="mode-loose" class="seg-btn" data-mode="loose">Loose</button>
+        </div>
+        <button id="btn-autocurve-lines" class="btn-toggle" title="Lines tend to stay straight, automatically curving only if moving a node requires it">
+          <span>Auto-Bend</span>
         </button>
       </div>
 
@@ -65,7 +73,8 @@
           <option value="trapezoidArch">Arch + V-Ribs</option>
           <option value="outerFrame">Clean Perimeter Frame</option>
         </select>
-        <button id="btn-autosnap" class="btn-secondary" title="Snap outer rounded corners flush to design space walls">Snap Corners</button>
+        <button id="btn-fit-rules" class="btn-accent" title="Snap current design to the nearest valid bridge (adds shorter bevel lines for sharp corners, fits inside box, fixes r_min)">Fit to Rules</button>
+        <button id="btn-autosnap" class="btn-secondary" title="Snap outer rounded corners flush to design space walls">Snap Box</button>
       </div>
 
       <div class="toolbar-spacer"></div>
@@ -112,9 +121,9 @@
       <main class="viewport-wrap">
         <canvas id="cad-canvas"></canvas>
 
-        <!-- Draw Mode Banner -->
+        <!-- Draw / Freehand Mode Banner -->
         <div id="draw-banner" class="floating-banner hidden">
-          <span><strong>Draw Closed Loop:</strong> Click points inside the red box. Click the green start point or press <kbd>Enter</kbd> to close (<kbd>Esc</kbd> to cancel).</span>
+          <span id="draw-banner-text"><strong>Draw Closed Loop:</strong> Click points freely inside the red box. Click the green start point or press <kbd>Enter</kbd> to close, then use <em>Fit to Rules</em> if needed.</span>
           <button id="btn-finish-draw" class="btn-primary btn-xs">Close Loop</button>
           <button id="btn-cancel-draw" class="btn-secondary btn-xs">Cancel</button>
         </div>
@@ -354,16 +363,18 @@
           <summary>Snapping, Dead-Stop &amp; Display</summary>
           <div class="panel-body">
             <div class="check-grid">
+              <label class="checkbox-row"><input id="opt-oncurve-handles" type="checkbox" checked><span>On-Curve Corner Handles (Sticky)</span></label>
+              <label class="checkbox-row"><input id="opt-autocurve-edges" type="checkbox"><span>Auto-Curve Straight Lines When Needed</span></label>
               <label class="checkbox-row"><input id="opt-snap-box" type="checkbox" checked><span>Snap Rounded Corner to Box</span></label>
               <label class="checkbox-row"><input id="opt-snap-so" type="checkbox" checked><span>Snap Stepover (SO × L<sub>w</sub>)</span></label>
               <label class="checkbox-row"><input id="opt-snap-align" type="checkbox" checked><span>Ortho / Axis Alignment</span></label>
               <label class="checkbox-row"><input id="opt-snap-grid" type="checkbox"><span>Snap to 5 mm Grid</span></label>
-              <label class="checkbox-row"><input id="opt-deadstop-r" type="checkbox" checked><span>Dead Stop: Min Radius</span></label>
-              <label class="checkbox-row"><input id="opt-deadstop-box" type="checkbox" checked><span>Dead Stop: Design Space</span></label>
+              <label class="checkbox-row"><input id="opt-deadstop-r" type="checkbox" checked><span>Enforce Min Radius Limit</span></label>
+              <label class="checkbox-row"><input id="opt-deadstop-box" type="checkbox" checked><span>Enforce Design Space Limit</span></label>
               <hr class="span-all">
               <label class="checkbox-row"><input id="opt-show-solid" type="checkbox" checked><span>Merged 2D Solid Bead</span></label>
               <label class="checkbox-row"><input id="opt-show-cl" type="checkbox" checked><span>Centerline Path</span></label>
-              <label class="checkbox-row"><input id="opt-show-cage" type="checkbox" checked><span>Control Nodes &amp; Cage</span></label>
+              <label class="checkbox-row"><input id="opt-show-cage" type="checkbox" checked><span>Corner Handles</span></label>
               <label class="checkbox-row"><input id="opt-show-rig" type="checkbox" checked><span>3-Point Rig &amp; 15 kN Load</span></label>
               <label class="checkbox-row"><input id="opt-show-dims" type="checkbox" checked><span>Box Dimensions</span></label>
             </div>
