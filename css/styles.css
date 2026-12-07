@@ -261,6 +261,29 @@ button, select, input {
   font-size: 11px;
 }
 
+.banner-slider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.banner-slider input[type="range"] {
+  width: 86px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.banner-slider strong {
+  font-family: var(--mono);
+  color: #7dd3fc;
+  min-width: 38px;
+}
+
 .floating-node-bar {
   position: absolute;
   top: 12px;

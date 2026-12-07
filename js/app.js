@@ -46,11 +46,17 @@
         snapAlign: true,
         snapGrid: false,
         gridStepMm: 5.0,
+        freehandResolution: 5, // 1 (coarse) .. 10 (fine)
+        freehandEpsilonMm: 7.5,
         showSolidBead: true,
         showCenterline: true,
         showControlCage: true,
         showRig: true,
         showDimensions: true,
+        showAdjacencyWarnings: true,
+        showSnapBadges: true,
+        showCornerLabels: true,
+        showCentroid: true,
 
         densityKgM3: C.MATERIAL_DEFAULT.densityKgM3,
         maxMassKg: C.ASSIGNMENT_LIMITS.maxMassKg,
@@ -199,15 +205,18 @@
       const drawBanner = document.getElementById('draw-banner');
       const bannerText = document.getElementById('draw-banner-text');
       const finishBtn = document.getElementById('btn-finish-draw');
+      const fhResWrap = document.getElementById('freehand-res-wrap');
       if (drawBanner) {
         if (tool === 'draw') {
           drawBanner.classList.remove('hidden');
           if (bannerText) bannerText.innerHTML = '<strong>Draw Loop (Loose):</strong> Click points freely; click green start point or press <kbd>Enter</kbd> to close, then click <em>Fit to Rules</em> if needed.';
           if (finishBtn) finishBtn.classList.remove('hidden');
+          if (fhResWrap) fhResWrap.classList.add('hidden');
         } else if (tool === 'freehand') {
           drawBanner.classList.remove('hidden');
-          if (bannerText) bannerText.innerHTML = '<strong>Freehand Sketch:</strong> Hold &amp; drag inside the red box to sketch a bridge shape (auto-mirrors if Symmetry X is ON) — release to fit to closest valid design!';
+          if (bannerText) bannerText.innerHTML = '<strong>Freehand Sketch:</strong> Drag inside the red box (auto-mirrors if Sym X is ON) — release to fit!';
           if (finishBtn) finishBtn.classList.add('hidden');
+          if (fhResWrap) fhResWrap.classList.remove('hidden');
         } else {
           drawBanner.classList.add('hidden');
         }
@@ -671,6 +680,17 @@
       setChk('opt-show-cage', st.showControlCage);
       setChk('opt-show-rig', st.showRig);
       setChk('opt-show-dims', st.showDimensions);
+      setChk('opt-show-adj', st.showAdjacencyWarnings);
+      setChk('opt-show-snap-badges', st.showSnapBadges);
+      setChk('opt-show-corner-labels', st.showCornerLabels);
+      setChk('opt-show-centroid', st.showCentroid);
+
+      setVal('inp-freehand-res', st.freehandResolution);
+      setVal('inp-freehand-res-side', st.freehandResolution);
+      const fhLabel = document.getElementById('val-freehand-res');
+      if (fhLabel) fhLabel.textContent = `${st.freehandResolution} / 10`;
+      const fhSide = document.getElementById('val-freehand-res-side');
+      if (fhSide) fhSide.textContent = `${st.freehandResolution} / 10 (${st.freehandEpsilonMm.toFixed(1)} mm)`;
 
       document.getElementById('btn-symmetry').classList.toggle('active', st.symmetry);
       document.getElementById('btn-deadstop').classList.toggle('active', st.deadStopRadius || st.deadStopBox);
@@ -1095,6 +1115,21 @@
       bindToggle('opt-show-cage', 'showControlCage', true);
       bindToggle('opt-show-rig', 'showRig', true);
       bindToggle('opt-show-dims', 'showDimensions', true);
+      bindToggle('opt-show-adj', 'showAdjacencyWarnings', true);
+      bindToggle('opt-show-snap-badges', 'showSnapBadges', true);
+      bindToggle('opt-show-corner-labels', 'showCornerLabels', true);
+      bindToggle('opt-show-centroid', 'showCentroid', true);
+
+      // Freehand node resolution sliders (synced between floating Freehand banner & sidebar)
+      const setFreehandRes = (val) => {
+        const res = G.clamp(Math.round(parseFloat(val) || 5), 1, 10);
+        this.state.freehandResolution = res;
+        // Map 1 (coarse -> 18mm) .. 10 (fine -> 2.2mm) smoothly
+        this.state.freehandEpsilonMm = Number((20.0 - (res - 1) * 1.98).toFixed(1));
+        this._syncInputsFromState();
+      };
+      on('inp-freehand-res', 'input', (e) => setFreehandRes(e.target.value));
+      on('inp-freehand-res-side', 'input', (e) => setFreehandRes(e.target.value));
     }
   }
 

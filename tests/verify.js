@@ -375,7 +375,7 @@ test('DOM IDs, GitHub Pages relative assets, and right sidebar scroll CSS', () =
   assert.strictEqual(missing.length, 0, `Missing DOM IDs: ${missing.join(', ')}`);
 
   for (const m of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
-    const rel = m[1];
+    const rel = m[1].split('?')[0];
     if (rel.startsWith('http') || rel.startsWith('#')) continue;
     assert(!rel.startsWith('/'), `Asset ${rel} must be relative for GitHub Pages`);
     assert(fs.existsSync(path.join(rootDir, rel)), `Missing asset ${rel}`);

@@ -420,6 +420,7 @@
         snapAlign: st.snapAlign,
         snapGrid: st.snapGrid,
         gridStepMm: st.gridStepMm,
+        freehandEpsilonMm: st.freehandEpsilonMm,
         snapThresholdMm: G.clamp(12 / this.scale, 3.0, 16.0),
         designSpacePoly: this.app.computed.designSpacePoly,
         designSpaceEdges: this.app.computed.designSpaceEdges,
@@ -568,13 +569,13 @@
       this._drawDesignSpace(ctx);
       if (this.app.state.showRig) this._drawTestingRig(ctx);
       this._drawBridge(ctx);
-      this._drawAdjacencyWarnings(ctx);
+      if (this.app.state.showAdjacencyWarnings) this._drawAdjacencyWarnings(ctx);
 
       if (this.app.state.tool === 'draw' && this.drawPoints.length > 0) this._drawActiveDrawing(ctx);
       if (this.freehandPoints.length > 1) this._drawFreehandStroke(ctx);
 
-      if (this.activeSnap) this._drawSnapGuides(ctx, this.activeSnap);
-      if (this.deadStopFeedback) this._drawDeadStopBadge(ctx, this.deadStopFeedback);
+      if (this.activeSnap && this.app.state.showSnapBadges) this._drawSnapGuides(ctx, this.activeSnap);
+      if (this.deadStopFeedback && this.app.state.showSnapBadges) this._drawDeadStopBadge(ctx, this.deadStopFeedback);
 
       ctx.restore();
     }
@@ -824,7 +825,7 @@
       }
 
       // 4. Center of Mass Crosshair
-      if (union && union.totalAreaMm2 > 1) {
+      if (st.showCentroid && union && union.totalAreaMm2 > 1) {
         const cm = this.worldToScreen(union.centroid.x, union.centroid.y);
         ctx.save();
         ctx.strokeStyle = 'rgba(250, 204, 21, 0.7)';
@@ -892,7 +893,7 @@
             ctx.beginPath(); ctx.arc(cs.x, cs.y, isRHov ? 6 : 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
           }
 
-          if ((isSel || isHov) && path.corners[i] && !path.corners[i].degenerate) {
+          if (st.showCornerLabels && (isSel || isHov) && path.corners[i] && !path.corners[i].degenerate) {
             const c = path.corners[i];
             const deg = (c.sweepDeg || 0).toFixed(0);
             const label = `${isLocked ? '🔒 ' : ''}C${i} ${deg}° R=${c.actualR.toFixed(1)}`;

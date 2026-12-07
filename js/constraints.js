@@ -918,9 +918,12 @@
 
   function fitFreehandToClosestDesign(rawPts, ctx) {
     if (!rawPts || rawPts.length < 3) return null;
-    const eps = Math.max(5.5, ctx.lw * 0.65);
+    // Freehand resolution: lower epsilon => more nodes & finer detail; higher epsilon => fewer smoother nodes
+    const eps = (typeof ctx.freehandEpsilonMm === 'number' && ctx.freehandEpsilonMm > 0.5)
+      ? ctx.freehandEpsilonMm
+      : Math.max(5.5, ctx.lw * 0.65);
     let simp = rdpSimplify(rawPts, eps);
-    if (simp.length > 2 && G.dist(simp[0], simp[simp.length - 1]) < Math.max(15, ctx.lw * 1.5)) simp.pop();
+    if (simp.length > 2 && G.dist(simp[0], simp[simp.length - 1]) < Math.max(12, eps * 1.6)) simp.pop();
 
     if (ctx.symmetry) {
       const allLeft = simp.every(p => p.x <= ctx.lw * 1.5);
@@ -936,11 +939,12 @@
       }
     }
 
+    const minPtGap = Math.max(3.0, Math.min(ctx.lw * 0.6, eps * 0.9));
     const clean = [];
     for (const p of simp) {
-      if (clean.length === 0 || G.dist(clean[clean.length - 1], p) > ctx.lw * 0.6) clean.push({ x: p.x, y: p.y });
+      if (clean.length === 0 || G.dist(clean[clean.length - 1], p) > minPtGap) clean.push({ x: p.x, y: p.y });
     }
-    if (clean.length > 2 && G.dist(clean[0], clean[clean.length - 1]) <= ctx.lw * 0.6) clean.pop();
+    if (clean.length > 2 && G.dist(clean[0], clean[clean.length - 1]) <= minPtGap) clean.pop();
     if (clean.length < 3) return null;
 
     let cNodes = G.polygonToCircleNodes(clean, ctx.rMin);
