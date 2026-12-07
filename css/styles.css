@@ -37,15 +37,18 @@ html, body {
 
 /* TOP TOOLBAR */
 .topbar {
-  height: 52px;
+  min-height: 52px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 12px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 12px;
   flex-shrink: 0;
-  z-index: 20;
+  position: relative;
+  overflow: visible;
+  z-index: 50;
 }
 
 .brand {
@@ -143,10 +146,6 @@ button, select, input {
   font-weight: 700;
 }
 
-.topbar {
-  overflow-x: auto;
-}
-
 .btn-primary {
   background: var(--accent-strong);
   border-color: var(--accent);
@@ -186,16 +185,16 @@ button, select, input {
 /* DROPDOWN */
 .dropdown { position: relative; }
 .dropdown-menu {
-  position: absolute;
-  top: 38px;
-  right: 0;
-  width: 240px;
+  position: fixed;
+  top: 50px;
+  right: 12px;
+  width: 248px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 6px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-  z-index: 60;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  z-index: 200;
   display: flex;
   flex-direction: column;
   gap: 3px;

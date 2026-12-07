@@ -588,6 +588,10 @@
     }
 
     exportFile(kind) {
+      if (kind !== 'json-load' && kind !== 'json-save' && (!this.state.nodes || this.state.nodes.length < 3)) {
+        this.showToast('Draw a closed bridge loop before exporting');
+        return;
+      }
       const st = this.state;
       const m = this.computed.metrics;
       const stamp = `bridge_N${st.nozzleDiameter}mm_Z${Math.round(m.actualZHeightMm)}mm`;
@@ -864,9 +868,33 @@
           : 'Outer corners are already flush with design space');
       });
 
+      on('btn-clear-all', 'click', () => {
+        if (this.state.nodes.length === 0) {
+          this.showToast('Workspace is already empty');
+          return;
+        }
+        this.state.nodes = [];
+        this.state.selectedNode = null;
+        this.recomputeAll(true);
+        this.commitHistory('Delete all nodes');
+        this._updateUI();
+        this.canvas.render();
+        this.showToast('Cleared workspace (use Freehand, Draw, Templates, or Ctrl+Z to undo)');
+      });
+
       on('btn-export-step', 'click', () => this.exportFile('step'));
       const exportMenu = document.getElementById('export-menu');
-      on('btn-export-more', 'click', (e) => { e.stopPropagation(); exportMenu.classList.toggle('hidden'); });
+      const exportMoreBtn = document.getElementById('btn-export-more');
+      on('btn-export-more', 'click', (e) => {
+        e.stopPropagation();
+        const willOpen = exportMenu.classList.contains('hidden');
+        if (willOpen && exportMoreBtn) {
+          const rect = exportMoreBtn.getBoundingClientRect();
+          exportMenu.style.top = `${Math.round(rect.bottom + 6)}px`;
+          exportMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
+        }
+        exportMenu.classList.toggle('hidden');
+      });
       document.addEventListener('click', () => exportMenu.classList.add('hidden'));
       exportMenu.querySelectorAll('button[data-export]').forEach(btn => {
         btn.addEventListener('click', () => { exportMenu.classList.add('hidden'); this.exportFile(btn.dataset.export); });
