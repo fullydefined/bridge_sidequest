@@ -526,20 +526,24 @@
         this.state.nodes,
         this.computed.designSpacePoly,
         this.state,
-        { targetMassKg: this.state.maxMassKg * 0.995, mode: 'keep_lh', massBasis: basis }
+        { targetMassKg: this.state.maxMassKg * 0.995, massBasis: basis }
       );
       this.state.lw = Number(res.lw.toFixed(2));
+      this.state.lh = Number(res.lh.toFixed(2));
+      this.state.numLayers = res.numLayers;
+      this.state.exportThicknessMm = Number((res.numLayers * this.state.lh).toFixed(2));
       this.state.rMin = Number((this.state.lw * this.state.rMinMultiplier).toFixed(2));
       this.recomputeAll(true);
-      this.commitHistory('Optimize line width for weight');
+      this.commitHistory('Optimize Lw/Lh at fixed k=0.8');
       this._syncInputsFromState();
       this._updateUI();
       this.canvas.render();
 
       const box = document.getElementById('opt-result');
       box.classList.remove('hidden');
-      box.innerHTML = `<strong>Optimized L<sub>w</sub>:</strong> <b>${res.lw.toFixed(2)} mm</b> (at L<sub>h</sub> = ${this.state.lh.toFixed(2)} mm, Z = ${res.zHeightMm.toFixed(1)} mm)<br>` +
-        `Closest TPAC Nozzle: <b>Ø${res.closestNozzleDiameter} mm</b> (k = ${res.kAtClosestNozzle.toFixed(2)}).` +
+      box.innerHTML = `<strong>Optimized at k = 0.800 (Ø${res.nozzleDiameter} mm):</strong> L<sub>w</sub> = <b>${res.lw.toFixed(2)} mm</b>, L<sub>h</sub> = <b>${res.lh.toFixed(2)} mm</b> (${res.aspectRatio.toFixed(1)}:1)<br>` +
+        `${res.numLayers} layers → Z = <b>${res.zHeightMm.toFixed(1)} mm</b>, Mass = <b>${res.massKg.toFixed(3)} kg</b>.` +
+        (res.hitBound ? `<br><span style="color:#fbbf24">Reached printable Lw/Lh limit for Ø${res.nozzleDiameter} mm — try Compare All 5 Nozzles or Maximize Layers.</span>` : '') +
         (res.fitsConstraints ? '' : `<br><span style="color:#fbbf24">Note: Thicker bead hits box/radius limit — click "Fit to Rules" or adjust corners.</span>`);
     }
 
@@ -588,7 +592,7 @@
     }
 
     exportFile(kind) {
-      if (kind !== 'json-load' && kind !== 'json-save' && (!this.state.nodes || this.state.nodes.length < 3)) {
+      if (kind !== 'json-load' && kind !== 'json-save' && kind !== 'sldmat' && (!this.state.nodes || this.state.nodes.length < 3)) {
         this.showToast('Draw a closed bridge loop before exporting');
         return;
       }
@@ -596,6 +600,12 @@
       const m = this.computed.metrics;
       const stamp = `bridge_N${st.nozzleDiameter}mm_Z${Math.round(m.actualZHeightMm)}mm`;
       try {
+        if (kind === 'sldmat') {
+          const sldmat = E.exportSLDMAT(st);
+          this._downloadText('Transmare_rPP_30GF.sldmat', sldmat, 'application/xml');
+          this.showToast('Exported SolidWorks Material Library (.sldmat) — add via File Locations → Material Databases');
+          return;
+        }
         if (kind === 'step') {
           const stepText = E.exportSTEP(this.computed.path, st.lw, m.actualZHeightMm, { name: stamp, maxArcDeg: 8.0 });
           const check = E.verifyStepManifold(stepText);
@@ -771,9 +781,8 @@
       minREl.className = `stat-v ${m.checks.minRadiusOk ? 'good' : 'bad'}`;
 
       const kEl = document.getElementById('val-k-ratio');
-      const kOk = m.kRatio >= 0.72 && m.kRatio <= 0.88;
-      kEl.textContent = `${m.kRatio.toFixed(3)} ${kOk ? '(OK)' : m.kRatio > 0.88 ? '(OVER)' : '(UNDER)'}`;
-      kEl.classList.toggle('warn', !kOk);
+      kEl.textContent = `${m.kRatio.toFixed(3)} (Fixed)`;
+      kEl.classList.remove('warn');
 
       const rMult = st.rMin / Math.max(0.1, st.lw);
       document.getElementById('val-rmin-readout').innerHTML = `${st.rMin.toFixed(2)} mm (${rMult.toFixed(2)}× L<sub>w</sub>)`;
@@ -1004,21 +1013,29 @@
         this.applyNozzlePreset(this.state.nozzleDiameter, false);
       });
       on('inp-lw', 'change', (e) => {
-        const v = G.clamp(parseFloat(e.target.value) || 6, 1, 50);
-        this.state.lw = v;
-        this.state.rMin = Number((v * this.state.rMinMultiplier).toFixed(2));
+        const raw = G.clamp(parseFloat(e.target.value) || 6, 1, 50);
+        // Keep k = A_bead / A_nozzle strictly locked at 0.800 by solving coupled Lh!
+        const solved = C.solveLhFromLwFixedK(this.state.nozzleDiameter, raw, this.state.crossSectionType);
+        this.state.lw = Number(solved.lw.toFixed(2));
+        this.state.lh = Number(solved.lh.toFixed(2));
+        this.state.exportThicknessMm = Number((this.state.numLayers * this.state.lh).toFixed(2));
+        this.state.rMin = Number((this.state.lw * this.state.rMinMultiplier).toFixed(2));
         this.recomputeAll(true);
-        this.commitHistory('Change line width');
+        this.commitHistory('Change line width (k=0.8 locked)');
         this._syncInputsFromState();
         this._updateUI();
         this.canvas.render();
       });
       on('inp-lh', 'change', (e) => {
-        const v = G.clamp(parseFloat(e.target.value) || 2, 0.2, 20);
-        this.state.lh = v;
-        this.state.exportThicknessMm = Number((this.state.numLayers * v).toFixed(2));
+        const raw = G.clamp(parseFloat(e.target.value) || 2, 0.2, 20);
+        // Keep k = A_bead / A_nozzle strictly locked at 0.800 by solving coupled Lw!
+        const solved = C.solveLwFromLhFixedK(this.state.nozzleDiameter, raw, this.state.crossSectionType);
+        this.state.lw = Number(solved.lw.toFixed(2));
+        this.state.lh = Number(solved.lh.toFixed(2));
+        this.state.exportThicknessMm = Number((this.state.numLayers * this.state.lh).toFixed(2));
+        this.state.rMin = Number((this.state.lw * this.state.rMinMultiplier).toFixed(2));
         this.recomputeAll(true);
-        this.commitHistory('Change layer height');
+        this.commitHistory('Change layer height (k=0.8 locked)');
         this._syncInputsFromState();
         this._updateUI();
         this.canvas.render();

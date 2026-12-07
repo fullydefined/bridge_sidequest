@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=5">
-  <link rel="stylesheet" href="css/styles.css?v=5">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=7">
+  <link rel="stylesheet" href="css/styles.css?v=7">
 </head>
 <body>
   <div class="app-shell">
@@ -93,6 +93,10 @@
             <button data-export="svg">
               <strong>SVG Vector (1:1 mm)</strong>
               <small>Layered design space, bead &amp; centerline</small>
+            </button>
+            <button data-export="sldmat">
+              <strong>SolidWorks Material (.sldmat)</strong>
+              <small>Transmare r-PP 30GF for SW Simulation</small>
             </button>
             <hr>
             <button data-export="csv-settings">
@@ -228,8 +232,8 @@
                 </select>
               </label>
               <label>
-                <span>Nozzle/Bead k</span>
-                <div class="readonly-pill" id="val-k-ratio">0.800 (OK)</div>
+                <span>Nozzle/Bead k (Fixed)</span>
+                <div class="readonly-pill" id="val-k-ratio">0.800 (Locked)</div>
               </label>
             </div>
 
@@ -451,13 +455,13 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=5"></script>
-  <script src="js/geometry.js?v=5"></script>
-  <script src="js/constraints.js?v=5"></script>
-  <script src="js/booleanUnion.js?v=5"></script>
-  <script src="js/exporters.js?v=6"></script>
-  <script src="js/optimizer.js?v=5"></script>
-  <script src="js/canvas.js?v=5"></script>
-  <script src="js/app.js?v=5"></script>
+  <script src="js/constants.js?v=7"></script>
+  <script src="js/geometry.js?v=7"></script>
+  <script src="js/constraints.js?v=7"></script>
+  <script src="js/booleanUnion.js?v=7"></script>
+  <script src="js/exporters.js?v=7"></script>
+  <script src="js/optimizer.js?v=7"></script>
+  <script src="js/canvas.js?v=7"></script>
+  <script src="js/app.js?v=7"></script>
 </body>
 </html>

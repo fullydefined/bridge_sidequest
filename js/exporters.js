@@ -483,6 +483,67 @@
     return rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n') + '\n';
   }
 
+  // =========================================================================
+  // 5. SOLIDWORKS MATERIAL DATABASE (.sldmat XML)
+  // =========================================================================
+
+  /**
+   * Generate a SolidWorks Custom Material Library (.sldmat) XML file pre-filled with
+   * Transmare CirQlair r-PP 30GF (UltraMarathon 3D) datasheet properties for SW Simulation.
+   * Includes both Tensile Modulus (5492 MPa, ISO 527-2) and Flexural Modulus (4953 MPa, ISO 178)
+   * variants so the user can pick either directly in SolidWorks Simulation!
+   */
+  function exportSLDMAT(state) {
+    const dens = (state && state.densityKgM3) ? state.densityKgM3 : 1128.0;
+    const nu = 0.35;
+    const eTensile = 5492e6;  // 5,492 MPa (ISO 527-2)
+    const eFlexural = 4953e6; // 4,953 MPa (ISO 178 3-point bending)
+    const gTensile = eTensile / (2 * (1 + nu));
+    const gFlexural = eFlexural / (2 * (1 + nu));
+    const sigBreak = 67.3e6;  // 67.3 MPa tensile stress at break
+    const sigFlex = 98.9e6;   // 98.9 MPa max flexural stress
+
+    const makeMaterialXml = (name, desc, E, Gmod, sigYld) => `    <material name="${name}" description="${desc}" propertysource="Transmare CirQlair Datasheet (Mar 2022)" appdata="">
+      <xhatch name="ANSI31 (Iron BrickStone)" angle="0.000000" scale="1.000000"/>
+      <shaders>
+        <pwshader2 name="matte plastic" path="plastic\\matte\\gray matte plastic.p2m" isNewShader="1"/>
+      </shaders>
+      <swatchcolor RGB="7A8694">
+        <sldcolorswatch:Optical Ambient="0.7" Transparency="0.0" Diffuse="0.8" Specularity="0.2" Shininess="0.3" Emission="0.0"/>
+      </swatchcolor>
+      <physicalproperties>
+        <EX displayname="Elastic Modulus" value="${E.toFixed(1)}"/>
+        <NUXY displayname="Poisson's Ratio" value="${nu.toFixed(3)}"/>
+        <GXY displayname="Shear Modulus" value="${Gmod.toFixed(1)}"/>
+        <DENS displayname="Mass Density" value="${dens.toFixed(2)}"/>
+        <SIGXT displayname="Tensile Strength" value="${sigBreak.toFixed(1)}"/>
+        <SIGYLD displayname="Yield Strength" value="${sigYld.toFixed(1)}"/>
+        <ALPX displayname="Thermal Expansion Coefficient" value="0.00004"/>
+        <KX displayname="Thermal Conductivity" value="0.25"/>
+        <C displayname="Specific Heat" value="1500"/>
+      </physicalproperties>
+    </material>`;
+
+    return [
+      `<?xml version="1.0" encoding="UTF-16"?>`,
+      `<mstns:materials xmlns:mstns="http://www.solidworks.com/sldmaterials" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata" xmlns:sldcolorswatch="http://www.solidworks.com/sldcolorswatch" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2008.03">`,
+      `  <classification name="TPAC LFAM Composites">`,
+      makeMaterialXml(
+        'Transmare r-PP 30GF (Tensile E=5492 MPa)',
+        'Short glass-fiber reinforced r-PP 30GF UltraMarathon 3D. ISO 527-2 Tensile Modulus 5492 MPa, Density ' + dens + ' kg/m^3, Tensile Break 67.3 MPa, Max Flexural 98.9 MPa.',
+        eTensile, gTensile, sigBreak
+      ),
+      makeMaterialXml(
+        'Transmare r-PP 30GF (Flexural E=4953 MPa)',
+        'Short glass-fiber reinforced r-PP 30GF UltraMarathon 3D. ISO 178 3-Point Bending Flexural Modulus 4953 MPa, Density ' + dens + ' kg/m^3, Max Flexural Stress 98.9 MPa.',
+        eFlexural, gFlexural, sigFlex
+      ),
+      `  </classification>`,
+      `</mstns:materials>`,
+      '',
+    ].join('\n');
+  }
+
   const exportsObj = {
     exportSTEP,
     verifyStepManifold,
@@ -490,6 +551,7 @@
     exportSolidOutlineDXF,
     exportSVG,
     exportPrintingSettingsCSV,
+    exportSLDMAT,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

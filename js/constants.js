@@ -119,11 +119,53 @@
     if (crossSectionType === 'rectangular') {
       return lw * lh;
     }
-    // Rounded-end (stadium) cross section; guard lw < lh
     if (lw <= lh) {
       return Math.PI * (lw / 2) * (lh / 2);
     }
     return (lw - lh) * lh + (Math.PI / 4) * lh * lh;
+  }
+
+  /**
+   * Fixed k = 0.8 target bead cross-sectional area for a nozzle diameter D.
+   */
+  function targetBeadAreaFixedK(nozzleDiameter) {
+    const aNozzle = Math.PI * (nozzleDiameter / 2) * (nozzleDiameter / 2);
+    return ASSIGNMENT_LIMITS.targetNozzleBeadRatioK * aNozzle;
+  }
+
+  /**
+   * Given nozzleDiameter (fixing A_bead = 0.8 * A_nozzle) and desired Lw,
+   * solve exact Lh such that k = A_bead / A_nozzle === 0.800!
+   */
+  function solveLhFromLwFixedK(nozzleDiameter, lwInput, crossSectionType) {
+    const aBead = targetBeadAreaFixedK(nozzleDiameter);
+    const minCircD = Math.sqrt((4 * aBead) / Math.PI); // minimum Lw where Lw == Lh (circular bead)
+    if (crossSectionType === 'rectangular') {
+      const lw = Math.max(Math.sqrt(aBead), lwInput);
+      return { lw, lh: aBead / lw, aBead };
+    }
+    // Rounded-end: (Lw - Lh)*Lh + (pi/4)*Lh^2 = A_bead  =>  a*Lh^2 - Lw*Lh + A_bead = 0, a = 1 - pi/4
+    const a = 1 - Math.PI / 4;
+    const lw = Math.max(minCircD + 1e-4, lwInput);
+    const disc = Math.max(0, lw * lw - 4 * a * aBead);
+    const lh = (lw - Math.sqrt(disc)) / (2 * a);
+    return { lw, lh, aBead };
+  }
+
+  /**
+   * Given nozzleDiameter (fixing A_bead = 0.8 * A_nozzle) and desired Lh,
+   * solve exact Lw such that k = A_bead / A_nozzle === 0.800!
+   */
+  function solveLwFromLhFixedK(nozzleDiameter, lhInput, crossSectionType) {
+    const aBead = targetBeadAreaFixedK(nozzleDiameter);
+    const maxCircD = Math.sqrt((4 * aBead) / Math.PI); // max Lh where Lw == Lh
+    if (crossSectionType === 'rectangular') {
+      const lh = Math.max(0.2, Math.min(Math.sqrt(aBead), lhInput));
+      return { lw: aBead / lh, lh, aBead };
+    }
+    const lh = Math.max(0.2, Math.min(maxCircD - 1e-4, lhInput));
+    const lw = aBead / lh + (1 - Math.PI / 4) * lh;
+    return { lw, lh, aBead };
   }
 
   function getNozzleSpec(diameter) {
@@ -349,6 +391,9 @@
     rpmPctToDeposition,
     computeBeadFromNozzle,
     computeBeadArea,
+    targetBeadAreaFixedK,
+    solveLhFromLwFixedK,
+    solveLwFromLhFixedK,
     getNozzleSpec,
   };
 

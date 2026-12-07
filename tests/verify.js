@@ -351,8 +351,25 @@ test('Weight optimizers (Layers & Line Width) and 5-nozzle comparator', () => {
   assert(optLayers.massKg <= 2.0 && optLayers.massKg > 1.85);
   assert(optLayers.zHeightMm >= 50);
 
-  const optLw = O.optimizeLineWidthForWeight(cNodes, dsPoly, state, { targetMassKg: 2.0, mode: 'keep_lh', massBasis: 'extruded' });
-  approx(optLw.massKg, 2.0, 0.02, 'Optimized Lw hits 2.0 kg');
+  const optLw = O.optimizeLineWidthForWeight(cNodes, dsPoly, state, { targetMassKg: 2.0, massBasis: 'extruded' });
+  approx(optLw.kRatio, 0.8, 1e-4, 'Optimized Lw/Lh strictly locks k = 0.800');
+  approx(C.computeBeadArea(optLw.lw, optLw.lh, 'rounded'), C.targetBeadAreaFixedK(6), 0.05, 'A_bead matches 0.8*A_nozzle');
+  assert(optLw.massKg <= 2.001 && optLw.massKg > 1.85, `Optimized mass should be near 2.0 kg (got ${optLw.massKg.toFixed(3)})`);
+  assert(optLw.zHeightMm >= 49.9, `Optimized Z height >= 50 mm (got ${optLw.zHeightMm.toFixed(1)})`);
+
+  // Verify coupled Lw <-> Lh fixed-k solvers
+  for (const xsec of ['rounded', 'rectangular']) {
+    const s1 = C.solveLhFromLwFixedK(6, 12.0, xsec);
+    approx(C.computeBeadArea(s1.lw, s1.lh, xsec), C.targetBeadAreaFixedK(6), 1e-4, `solveLhFromLwFixedK (${xsec})`);
+    const s2 = C.solveLwFromLhFixedK(6, 2.0, xsec);
+    approx(C.computeBeadArea(s2.lw, s2.lh, xsec), C.targetBeadAreaFixedK(6), 1e-4, `solveLwFromLhFixedK (${xsec})`);
+  }
+
+  // Verify SolidWorks .sldmat material library XML export
+  const sldmat = E.exportSLDMAT(state);
+  assert(sldmat.includes('<mstns:materials') && sldmat.includes('5492000000.0') && sldmat.includes('4953000000.0') && sldmat.includes('1128.00'),
+    'SLDMAT XML contains Transmare r-PP 30GF tensile, flexural, and density properties');
+  assert(!sldmat.includes('NaN'), 'SLDMAT contains no NaN');
 
   const cmp = O.compareNozzles(cNodes, dsPoly, state);
   assert.strictEqual(cmp.length, 5);
