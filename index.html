@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LFAM Bridge CAD — 2.5D Thermoplastic Composite Bridge Designer</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP CAD TOOLBAR -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">B</div>
+        <div class="brand-text">
+          <h1>LFAM Bridge CAD</h1>
+          <span class="brand-sub">TPAC 2.5D Closed-Loop Designer</span>
+        </div>
+      </div>
+
+      <div class="toolbar-group" role="group" aria-label="Drawing Tools">
+        <button id="tool-select" class="btn-tool active" title="Select & Drag Nodes/Edges (Esc)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3l14 9-7 2-3 7z"/></svg>
+          <span>Edit</span>
+        </button>
+        <button id="tool-add" class="btn-tool" title="Insert Node on Edge (or double-click any edge)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+          <span>Add Node</span>
+        </button>
+        <button id="tool-draw" class="btn-tool" title="Draw New Closed Loop from Scratch">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+          <span>Draw Loop</span>
+        </button>
+        <button id="tool-pan" class="btn-tool" title="Pan View (or hold Space / Middle-click)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 11V6a2 2 0 0 0-4 0v4M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8l-1.5-1.5a2 2 0 0 0-2.8 2.8L7 21h10a4 4 0 0 0 4-4v-5a2 2 0 0 0-3-1z"/></svg>
+          <span>Pan</span>
+        </button>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <div class="toolbar-group">
+        <button id="btn-symmetry" class="btn-toggle active" title="Mirror edits symmetrically across X = 0">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="2" x2="12" y2="22" stroke-dasharray="3 2"/><polygon points="4,17 9,7 9,17"/><polygon points="20,17 15,7 15,17" fill="currentColor" fill-opacity="0.25"/></svg>
+          <span>Symmetry X</span>
+        </button>
+        <button id="btn-deadstop" class="btn-toggle active" title="Hard dead-stop preventing drags past min turning radius or box edge">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><circle cx="12" cy="16" r="0.8" fill="currentColor"/></svg>
+          <span>Dead Stop</span>
+        </button>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <div class="toolbar-group">
+        <button id="btn-undo" class="btn-icon" title="Undo (Ctrl+Z)">↶</button>
+        <button id="btn-redo" class="btn-icon" title="Redo (Ctrl+Y)">↷</button>
+        <button id="btn-fit" class="btn-icon" title="Fit Design Space to View (F)">⊡</button>
+      </div>
+
+      <div class="toolbar-group">
+        <select id="select-template" class="select-compact" title="Load a starter bridge template">
+          <option value="">Templates…</option>
+          <option value="warrenTruss">Warren Truss Arch</option>
+          <option value="trapezoidArch">Arch + V-Ribs</option>
+          <option value="outerFrame">Clean Perimeter Frame</option>
+        </select>
+        <button id="btn-autosnap" class="btn-secondary" title="Snap outer rounded corners flush to design space walls">Snap Corners</button>
+      </div>
+
+      <div class="toolbar-spacer"></div>
+
+      <div class="toolbar-group export-bar">
+        <button id="btn-export-step" class="btn-primary" title="Export 3D watertight solid extruded to Z thickness (ISO-10303-21 AP214)">Export STEP (3D)</button>
+        <div class="dropdown">
+          <button id="btn-export-more" class="btn-secondary">DXF / SVG / More ▾</button>
+          <div id="export-menu" class="dropdown-menu hidden">
+            <button data-export="dxf-centerline">
+              <strong>Centerline DXF (TPAC Hand-In)</strong>
+              <small>Exact LINE + ARC sketch for SolidWorks</small>
+            </button>
+            <button data-export="dxf-solid">
+              <strong>Solid Outline DXF (2D Extrude)</strong>
+              <small>Merged outer + hole contours</small>
+            </button>
+            <button data-export="svg">
+              <strong>SVG Vector (1:1 mm)</strong>
+              <small>Layered design space, bead &amp; centerline</small>
+            </button>
+            <hr>
+            <button data-export="csv-settings">
+              <strong>Printing Settings CSV</strong>
+              <small>Nozzle, Lh, layers, speed &amp; RPM %</small>
+            </button>
+            <button data-export="json-save">
+              <strong>Save Project (.json)</strong>
+              <small>Save geometry &amp; parameters</small>
+            </button>
+            <button data-export="json-load">
+              <strong>Load Project (.json)</strong>
+              <small>Restore saved bridge design</small>
+            </button>
+          </div>
+        </div>
+        <input id="input-load-json" type="file" accept=".json" class="hidden">
+      </div>
+    </header>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="workspace">
+      <!-- INTERACTIVE CAD VIEWPORT -->
+      <main class="viewport-wrap">
+        <canvas id="cad-canvas"></canvas>
+
+        <!-- Draw Mode Banner -->
+        <div id="draw-banner" class="floating-banner hidden">
+          <span><strong>Draw Closed Loop:</strong> Click points inside the red box. Click the green start point or press <kbd>Enter</kbd> to close (<kbd>Esc</kbd> to cancel).</span>
+          <button id="btn-finish-draw" class="btn-primary btn-xs">Close Loop</button>
+          <button id="btn-cancel-draw" class="btn-secondary btn-xs">Cancel</button>
+        </div>
+
+        <!-- Selected Node Floating Inspector -->
+        <div id="node-inspector" class="floating-node-bar hidden">
+          <span class="node-badge" id="node-title">Node 0</span>
+          <label>X <input id="node-x" type="number" step="0.5"> mm</label>
+          <label>Y <input id="node-y" type="number" step="0.5"> mm</label>
+          <label title="Per-corner fillet radius (must be >= r_min)">R <input id="node-r" type="number" step="0.5" min="1"> mm</label>
+          <button id="btn-node-snap-box" class="btn-secondary btn-xs" title="Push this rounded corner's outer bead flush to nearest box wall(s)">Flush to Box</button>
+          <button id="btn-node-reset-r" class="btn-secondary btn-xs" title="Reset radius to global r_min">Reset R</button>
+          <button id="btn-node-delete" class="btn-danger btn-xs" title="Delete vertex (Del)">Delete</button>
+        </div>
+
+        <!-- Cursor Coordinates -->
+        <div id="cursor-coords" class="cursor-hud">X: 0.0 mm &nbsp; Y: 0.0 mm</div>
+
+        <!-- Bottom Compliance Checklist HUD -->
+        <div class="compliance-hud" id="compliance-hud">
+          <div class="pill" id="chk-loop"><span class="dot"></span>Closed Loop</div>
+          <div class="pill" id="chk-box"><span class="dot"></span>In Design Space</div>
+          <div class="pill" id="chk-radius"><span class="dot"></span>r ≥ r<sub>min</sub></div>
+          <div class="pill" id="chk-adj"><span class="dot"></span>≤ 2 Adj. Lines</div>
+          <div class="pill" id="chk-width"><span class="dot"></span>Z ≥ 50 mm</div>
+          <div class="pill" id="chk-mass"><span class="dot"></span>Mass ≤ 2.0 kg</div>
+          <div class="pill" id="chk-rpm"><span class="dot"></span>RPM ≤ 60%</div>
+        </div>
+      </main>
+
+      <!-- RIGHT ENGINEERING SIDEBAR -->
+      <aside class="sidebar">
+        <!-- LIVE TELEMETRY SUMMARY CARD -->
+        <section class="panel telemetry-card">
+          <div class="mass-header">
+            <div>
+              <div class="metric-label">Extruded Print Mass</div>
+              <div class="mass-value">
+                <span id="val-ext-mass">0.000</span> <small>/ <span id="val-max-mass">2.00</span> kg</small>
+              </div>
+            </div>
+            <div class="mass-sub-col">
+              <div class="metric-label">CAD Solid Mass</div>
+              <div class="metric-val-sm"><span id="val-solid-mass">0.000</span> kg</div>
+            </div>
+          </div>
+          <div class="progress-track">
+            <div id="mass-bar" class="progress-fill"></div>
+          </div>
+          <div class="telemetry-grid">
+            <div class="stat">
+              <span class="stat-k">Path Length</span>
+              <span class="stat-v" id="val-path-len">0 mm</span>
+            </div>
+            <div class="stat">
+              <span class="stat-k">2D Solid Area</span>
+              <span class="stat-v" id="val-solid-area">0 mm²</span>
+            </div>
+            <div class="stat">
+              <span class="stat-k">Bridge Z Width</span>
+              <span class="stat-v" id="val-z-width">50.0 mm</span>
+            </div>
+            <div class="stat">
+              <span class="stat-k">Extruder RPM</span>
+              <span class="stat-v" id="val-rpm">0.0 %</span>
+            </div>
+            <div class="stat">
+              <span class="stat-k">Robot Speed</span>
+              <span class="stat-v" id="val-speed">0.0 mm/s</span>
+            </div>
+            <div class="stat">
+              <span class="stat-k">Min Corner R</span>
+              <span class="stat-v" id="val-min-r">0.0 mm</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANEL 1: NOZZLE & PRINT CONSTRAINTS -->
+        <details class="panel" open>
+          <summary>Nozzle &amp; Bead Constraints</summary>
+          <div class="panel-body">
+            <div class="field-label">TPAC Nozzle Diameter (mm)</div>
+            <div class="nozzle-pills" id="nozzle-pills">
+              <button data-nozzle="2">2</button>
+              <button data-nozzle="4">4</button>
+              <button data-nozzle="6" class="active">6</button>
+              <button data-nozzle="9">9</button>
+              <button data-nozzle="12">12</button>
+            </div>
+
+            <div class="form-row two-col">
+              <label>
+                <span>Cross-Section</span>
+                <select id="inp-xsec">
+                  <option value="rounded" selected>Rounded-End (TPAC)</option>
+                  <option value="rectangular">Rectangular</option>
+                </select>
+              </label>
+              <label>
+                <span>Nozzle/Bead k</span>
+                <div class="readonly-pill" id="val-k-ratio">0.800 (OK)</div>
+              </label>
+            </div>
+
+            <div class="form-row two-col">
+              <label>
+                <span>Line Width L<sub>w</sub> (mm)</span>
+                <input id="inp-lw" type="number" step="0.05" min="1" max="50">
+              </label>
+              <label>
+                <span>Layer Height L<sub>h</sub> (mm)</span>
+                <input id="inp-lh" type="number" step="0.02" min="0.2" max="15">
+              </label>
+            </div>
+
+            <div class="form-row">
+              <div class="label-between">
+                <span>Min Centerline Radius (r<sub>min</sub>)</span>
+                <span class="mono-accent" id="val-rmin-readout">9.78 mm (1.0× L<sub>w</sub>)</span>
+              </div>
+              <div class="preset-row" id="rmin-presets">
+                <button data-rmult="1.0" class="active">1× L<sub>w</sub></button>
+                <button data-rmult="1.5">1.5×</button>
+                <button data-rmult="2.0">2× (Rec)</button>
+                <button data-rmult="3.0">3×</button>
+                <input id="inp-rmin" type="number" step="0.5" min="1" max="120" title="Custom r_min in mm">
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="label-between">
+                <span>Stepover Factor (SO / L<sub>w</sub>)</span>
+                <span class="mono-accent" id="val-so-readout">0.85× → 8.31 mm (15% overlap)</span>
+              </div>
+              <input id="inp-so-slider" type="range" min="0.70" max="1.00" step="0.01" value="0.85">
+              <div class="preset-row" id="so-presets">
+                <button data-so="0.80">0.80 (20%)</button>
+                <button data-so="0.85" class="active">0.85 (15%)</button>
+                <button data-so="0.90">0.90 (10%)</button>
+                <button data-so="0.95">0.95 (5%)</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- PANEL 2: WEIGHT, THICKNESS & OPTIMIZER -->
+        <details class="panel" open>
+          <summary>Thickness, Material &amp; Weight Optimizer</summary>
+          <div class="panel-body">
+            <div class="form-row two-col">
+              <label>
+                <span>Layers (N)</span>
+                <input id="inp-layers" type="number" step="1" min="1" max="300">
+              </label>
+              <label>
+                <span>Export Z (mm)</span>
+                <input id="inp-thickness" type="number" step="0.5" min="5" max="300">
+              </label>
+            </div>
+            <div class="form-row two-col">
+              <label>
+                <span>Density (kg/m³)</span>
+                <input id="inp-density" type="number" step="1" min="100" max="10000">
+              </label>
+              <label>
+                <span>Max Mass (kg)</span>
+                <input id="inp-max-mass" type="number" step="0.05" min="0.1" max="50">
+              </label>
+            </div>
+            <div class="form-row two-col">
+              <label>
+                <span>Layer Time (s)</span>
+                <input id="inp-layer-time" type="number" step="5" min="5" max="600">
+              </label>
+              <label>
+                <span>Optimize Basis</span>
+                <select id="inp-opt-basis">
+                  <option value="extruded" selected>Extruded Print Mass</option>
+                  <option value="solid">CAD Solid Mass</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="opt-actions">
+              <button id="btn-opt-layers" class="btn-accent" title="Maximize integer layer count (Z stiffness) within max weight while keeping standard nozzle">
+                Maximize Layers (Z) for 2.0 kg
+              </button>
+              <button id="btn-opt-lw" class="btn-secondary" title="Solve exact line width Lw to hit target mass at current Z height">
+                Optimize Line Width (L<sub>w</sub>) for 2.0 kg
+              </button>
+              <button id="btn-compare-nozzles" class="btn-secondary">
+                Compare All 5 Nozzles (2–12 mm)
+              </button>
+            </div>
+            <div id="opt-result" class="opt-result hidden"></div>
+          </div>
+        </details>
+
+        <!-- PANEL 3: DESIGN SPACE GEOMETRY -->
+        <details class="panel">
+          <summary>Design Space (Bounding Box + Trapezoid)</summary>
+          <div class="panel-body">
+            <div class="form-row two-col">
+              <label>
+                <span>Total Width (mm)</span>
+                <input id="ds-width" type="number" step="1" min="100" max="2000">
+              </label>
+              <label>
+                <span>Upper Height (mm)</span>
+                <input id="ds-top-height" type="number" step="1" min="20" max="1000">
+              </label>
+            </div>
+            <label class="checkbox-row">
+              <input id="ds-has-trapezoid" type="checkbox" checked>
+              <span>Include Lower Trapezoid Belly</span>
+            </label>
+            <div id="trapezoid-fields" class="form-row three-col">
+              <label>
+                <span>Shelf (mm)</span>
+                <input id="ds-shelf" type="number" step="1" min="0" max="300">
+              </label>
+              <label>
+                <span>Slope Run</span>
+                <input id="ds-slope-run" type="number" step="1" min="0" max="300">
+              </label>
+              <label>
+                <span>Drop (mm)</span>
+                <input id="ds-bot-depth" type="number" step="1" min="0" max="300">
+              </label>
+            </div>
+            <button id="btn-ds-reset" class="btn-secondary btn-xs">Reset to TPAC SolidWorks Rig (685×150+50)</button>
+          </div>
+        </details>
+
+        <!-- PANEL 4: SNAPPING & DISPLAY -->
+        <details class="panel">
+          <summary>Snapping, Dead-Stop &amp; Display</summary>
+          <div class="panel-body">
+            <div class="check-grid">
+              <label class="checkbox-row"><input id="opt-snap-box" type="checkbox" checked><span>Snap Rounded Corner to Box</span></label>
+              <label class="checkbox-row"><input id="opt-snap-so" type="checkbox" checked><span>Snap Stepover (SO × L<sub>w</sub>)</span></label>
+              <label class="checkbox-row"><input id="opt-snap-align" type="checkbox" checked><span>Ortho / Axis Alignment</span></label>
+              <label class="checkbox-row"><input id="opt-snap-grid" type="checkbox"><span>Snap to 5 mm Grid</span></label>
+              <label class="checkbox-row"><input id="opt-deadstop-r" type="checkbox" checked><span>Dead Stop: Min Radius</span></label>
+              <label class="checkbox-row"><input id="opt-deadstop-box" type="checkbox" checked><span>Dead Stop: Design Space</span></label>
+              <hr class="span-all">
+              <label class="checkbox-row"><input id="opt-show-solid" type="checkbox" checked><span>Merged 2D Solid Bead</span></label>
+              <label class="checkbox-row"><input id="opt-show-cl" type="checkbox" checked><span>Centerline Path</span></label>
+              <label class="checkbox-row"><input id="opt-show-cage" type="checkbox" checked><span>Control Nodes &amp; Cage</span></label>
+              <label class="checkbox-row"><input id="opt-show-rig" type="checkbox" checked><span>3-Point Rig &amp; 15 kN Load</span></label>
+              <label class="checkbox-row"><input id="opt-show-dims" type="checkbox" checked><span>Box Dimensions</span></label>
+            </div>
+          </div>
+        </details>
+
+        <!-- PANEL 5: TPAC HAND-IN SUMMARY -->
+        <details class="panel">
+          <summary>TPAC Printing Hand-In Sheet</summary>
+          <div class="panel-body">
+            <table class="handin-table">
+              <tbody>
+                <tr><td>Nozzle Diameter</td><td id="hi-nozzle">6 mm</td></tr>
+                <tr><td>Layer Height (L<sub>h</sub>)</td><td id="hi-lh">2.44 mm</td></tr>
+                <tr><td>No. of Layers</td><td id="hi-layers">21</td></tr>
+                <tr><td>Robot Movement Speed</td><td id="hi-speed">0.0 mm/s</td></tr>
+                <tr><td>Extrusion RPM (%)</td><td id="hi-rpm">0.0 %</td></tr>
+              </tbody>
+            </table>
+            <div class="hint-text">Hand-in deliverables: 2D centerline sketch (use <em>Centerline DXF</em> → import in SolidWorks) + above machine settings.</div>
+          </div>
+        </details>
+      </aside>
+    </div>
+  </div>
+
+  <!-- NOZZLE COMPARISON MODAL -->
+  <div id="modal-nozzles" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Compare All 5 TPAC Nozzles on Current Bridge Path</h2>
+        <button id="btn-close-nozzle-modal" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Evaluates standard TPAC bead dimensions (<code>k = 0.8</code>) and maximum integer layers within your mass limit for the current bridge centerline. Click any row to apply that nozzle &amp; optimal layer count.</p>
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Nozzle</th>
+              <th>L<sub>w</sub> / L<sub>h</sub></th>
+              <th>r<sub>min</sub></th>
+              <th>Max Layers</th>
+              <th>Width Z</th>
+              <th>Mass</th>
+              <th>Speed</th>
+              <th>RPM</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="nozzle-compare-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- SCRIPTS (Zero-build static setup: works on GitHub Pages AND local file://) -->
+  <script src="js/constants.js"></script>
+  <script src="js/geometry.js"></script>
+  <script src="js/constraints.js"></script>
+  <script src="js/booleanUnion.js"></script>
+  <script src="js/exporters.js"></script>
+  <script src="js/optimizer.js"></script>
+  <script src="js/canvas.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
