@@ -96,6 +96,8 @@ test('All 3 starter templates pass radius, design space, hotspot, and STEP manif
     const step = E.exportSTEP(path, lw, 51.24, { name: key, union });
     const mf = E.verifyStepManifold(step);
     assert.strictEqual(mf.ok, true, `Template ${key} STEP manifold: ${mf.error}`);
+    assert(step.includes(',-25.620000)') && step.includes(',25.620000)'),
+      `Template ${key} STEP must extrude symmetrically -H/2..+H/2 around Front Plane (z=0)`);
 
     const dxfCl = E.exportCenterlineDXF(path, dsPoly);
     assert(dxfCl.includes('LINE') && dxfCl.includes('ARC') && !dxfCl.includes('NaN'));

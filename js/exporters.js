@@ -29,12 +29,15 @@
 
   /**
    * Generate a 100% standards-compliant ISO-10303-21 AP214 STEP file for the
-   * 2.5D extruded solid bridge (from z = 0 to z = thicknessMm).
+   * 2.5D mid-plane extruded solid bridge (symmetric from z = -thicknessMm/2 to z = +thicknessMm/2,
+   * so the Front Plane z = 0 sits directly in the middle).
    */
   function exportSTEP(path, lw, thicknessMm, opts) {
     const options = opts || {};
     const partName = (options.name || 'LFAM_Bridge').replace(/[^A-Za-z0-9_\-]/g, '_');
     const H = Math.max(0.5, thicknessMm || 50.0);
+    const zMin = -H * 0.5;
+    const zMax =  H * 0.5;
 
     const union = options.union || BU.computeSolidUnion(path, lw, { maxArcDeg: options.maxArcDeg || 9.0 });
     if (!union.bodies || union.bodies.length === 0) {
@@ -71,9 +74,10 @@
     const dirXPos  = add(`DIRECTION('',(1.,0.,0.))`);
     const worldAxis = add(`AXIS2_PLACEMENT_3D('',#${originPt},#${dirZPos},#${dirXPos})`);
 
-    const topOrigin = add(`CARTESIAN_POINT('',(0.,0.,${fmt(H)}))`);
+    const topOrigin = add(`CARTESIAN_POINT('',(0.,0.,${fmt(zMax)}))`);
+    const botOrigin = add(`CARTESIAN_POINT('',(0.,0.,${fmt(zMin)}))`);
     const topAxis = add(`AXIS2_PLACEMENT_3D('',#${topOrigin},#${dirZPos},#${dirXPos})`);
-    const botAxis = add(`AXIS2_PLACEMENT_3D('',#${originPt},#${dirZNeg},#${dirXPos})`);
+    const botAxis = add(`AXIS2_PLACEMENT_3D('',#${botOrigin},#${dirZNeg},#${dirXPos})`);
     const topPlane = add(`PLANE('',#${topAxis})`);
     const botPlane = add(`PLANE('',#${botAxis})`);
 
@@ -98,11 +102,11 @@
         const pBot = new Array(m);
         const pTop = new Array(m);
 
-        // 1. Vertices
+        // 1. Vertices (symmetric mid-plane extrude: -H/2 .. +H/2)
         for (let i = 0; i < m; i++) {
-          pBot[i] = add(`CARTESIAN_POINT('',(${fmt(pts[i].x)},${fmt(pts[i].y)},0.))`);
+          pBot[i] = add(`CARTESIAN_POINT('',(${fmt(pts[i].x)},${fmt(pts[i].y)},${fmt(zMin)}))`);
           vBot[i] = add(`VERTEX_POINT('',#${pBot[i]})`);
-          pTop[i] = add(`CARTESIAN_POINT('',(${fmt(pts[i].x)},${fmt(pts[i].y)},${fmt(H)}))`);
+          pTop[i] = add(`CARTESIAN_POINT('',(${fmt(pts[i].x)},${fmt(pts[i].y)},${fmt(zMax)}))`);
           vTop[i] = add(`VERTEX_POINT('',#${pTop[i]})`);
         }
 
