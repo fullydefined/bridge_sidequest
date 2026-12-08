@@ -370,7 +370,107 @@ test('Weight optimizers (Layers & Line Width) and 5-nozzle comparator', () => {
   assert(cmp.some(r => r.overallOk));
 });
 
-// 13. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS
+// 13. Smooth 0° -> Negative Bend Crossing, Dual Lock Modes & 3 Handle Modes
+test('Smooth 0° -> negative bend crossing (no 334° pretzel), dual locks (center & full), and 3 drag handle modes', () => {
+  const dsPoly = G.buildDesignSpacePolygon(C.DEFAULT_DESIGN_SPACE);
+  const dsEdges = G.buildDesignSpaceEdges(dsPoly);
+  const lw = 10.0, rMin = 15.0;
+  const baseCtx = {
+    lw, rMin, stepoverFactor: 0.85, symmetry: false,
+    looseMode: false, deadStopRadius: false, deadStopBox: false,
+    snapBox: false, snapStepover: false, snapAlign: false, snapGrid: false,
+    designSpacePoly: dsPoly, designSpaceEdges: dsEdges,
+  };
+
+  // A. Drag middle top node straight DOWN through flat 0° into negative bend in 'curve' mode
+  //    Must flip turn smoothly WITHOUT creating a 334° crossed loop-the-loop!
+  let nodes = [
+    { cx: -180, cy: 100, turn: -1 },
+    { cx:    0, cy: 112, turn: -1 }, // curvePt starts at (0, 127) -> slight convex bend
+    { cx:  180, cy: 100, turn: -1 },
+    { cx:  180, cy:  25, turn: -1 },
+    { cx: -180, cy:  25, turn: -1 },
+  ];
+  const ys = [125, 120, 116, 114, 110, 100, 85];
+  let flipped = false;
+  for (const ty of ys) {
+    const res = K.solveVertexDrag(nodes, 1, { x: 0, y: ty }, { ...baseCtx, handleMode: 'curve' }, null);
+    assert.strictEqual(res.path.valid, true, `Path valid at y=${ty}`);
+    const cor = res.path.corners[1];
+    assert(cor.sweepDeg < 90, `Sweep must stay small across 0° (never 334° pretzel!), got ${cor.sweepDeg.toFixed(1)}° at y=${ty}`);
+    approx(cor.curvePt.y, ty, 0.35, `On-curve handle tracks mouse y=${ty}`);
+    if (res.didFlip) flipped = true;
+    nodes = res.nodes;
+  }
+  assert.strictEqual(flipped, true, 'Corner cleanly flipped turn when crossing 0°');
+  assert.strictEqual(nodes[1].turn, 1, 'Corner turn flipped from -1 (CW) to +1 (CCW negative bend)');
+  assert.strictEqual(G.hasCenterlineSelfIntersection(G.computeFilletedPath(nodes, rMin, { clampForRender: false })), false, 'Zero self-intersection after negative bend');
+
+  // B. Drag same corner BACK UP across 0° in 'virtual' mode and 'center' mode
+  const resBackV = K.solveVertexDrag(nodes, 1, { x: 0, y: 132 }, { ...baseCtx, handleMode: 'virtual' }, null);
+  assert.strictEqual(resBackV.path.valid, true, 'Virtual handle drag back across 0° is valid');
+  assert.strictEqual(resBackV.nodes[1].turn, -1, 'Virtual handle drag flipped back to +bend (-1)');
+  approx(resBackV.path.corners[1].virtualPt.y, 132, 0.6, 'Virtual corner handle tracks target');
+
+  const resCenter = K.solveVertexDrag(resBackV.nodes, 1, { x: 0, y: 80 }, { ...baseCtx, handleMode: 'center' }, null);
+  assert.strictEqual(resCenter.path.valid, true, 'Arc center handle drag across 0° is valid');
+  assert.strictEqual(resCenter.nodes[1].turn, 1, 'Arc center drag flipped cleanly to negative bend');
+  approx(resCenter.nodes[1].cy, 80, 0.2, 'Arc center handle stays directly at mouse (0, 80)');
+
+  // C. Dual Lock Modes: 'center' vs 'full'
+  const lockBase = [
+    { cx: -180, cy: 100, turn: -1 },
+    { cx:    0, cy: 115, turn: -1 },
+    { cx:  180, cy: 100, turn: -1 },
+    { cx:  180, cy:  25, turn: -1 },
+    { cx: -180, cy:  25, turn: -1 },
+  ];
+  const initPath = G.computeFilletedPath(lockBase, rMin, { clampForRender: false });
+  const anchor1 = { ...initPath.corners[1].curvePt };
+
+  // C1. 'center' lock: arc center stays exact even when neighbor 2 moves dramatically down!
+  const centerLocked = K.cloneNodes(lockBase);
+  centerLocked[1].lockMode = 'center';
+  centerLocked[1].locked = true;
+  const moveNbrCenter = K.solveVertexDrag(centerLocked, 2, { x: 180, y: 55 }, { ...baseCtx, handleMode: 'center' }, null);
+  approx(moveNbrCenter.nodes[1].cx, lockBase[1].cx, 1e-9, 'Center-locked cx stays fixed');
+  approx(moveNbrCenter.nodes[1].cy, lockBase[1].cy, 1e-9, 'Center-locked cy stays fixed');
+  assert.strictEqual(moveNbrCenter.nodes[1].turn, -1, 'Center-locked turn never flips');
+
+  // C2. 'full' lock: on-curve corner point curvePt stays pinned to lockedAnchor (<0.05mm) when neighbor 2 moves!
+  const fullLocked = K.cloneNodes(lockBase);
+  fullLocked[1].lockMode = 'full';
+  fullLocked[1].locked = true;
+  fullLocked[1].lockedAnchor = { ...anchor1 };
+  const moveNbrFull = K.solveVertexDrag(fullLocked, 2, { x: 180, y: 55 }, { ...baseCtx, handleMode: 'center' }, null);
+  const fullPath = G.computeFilletedPath(moveNbrFull.nodes, rMin, { clampForRender: false });
+  approx(fullPath.corners[1].curvePt.x, anchor1.x, 0.05, 'Full-locked corner X stays pinned at lockedAnchor');
+  approx(fullPath.corners[1].curvePt.y, anchor1.y, 0.05, 'Full-locked corner Y stays pinned at lockedAnchor');
+  assert.strictEqual(moveNbrFull.nodes[1].turn, -1, 'Full-locked turn never flips');
+
+  // C3. Attempting to drag a 'full'-locked node directly is blocked
+  const tryDragFull = K.solveVertexDrag(fullLocked, 1, { x: 20, y: 90 }, { ...baseCtx, handleMode: 'curve' }, null);
+  assert.strictEqual(tryDragFull.stopReason, 'locked');
+
+  // D. Hard 220° max_bend cap enforced EVEN when Constrain Drag (deadStopRadius/deadStopBox) is OFF!
+  const bulbNodes = [
+    { cx: -180, cy: 115, turn: -1 },
+    { cx:  -26, cy:  58, turn:  1 },
+    { cx:    0, cy: 115, turn: -1, radius: 19 }, // already ~200° CW U-turn bulb
+    { cx:   26, cy:  58, turn:  1 },
+    { cx:  180, cy: 115, turn: -1 },
+    { cx:  180, cy:  25, turn: -1 },
+    { cx: -180, cy:  25, turn: -1 },
+  ];
+  // Push neck node 1 inward to (15, 58) (well clear of r1+r2=34mm) to force bulb > 220° while Constrain Drag is OFF
+  const pushBulb = K.solveVertexDrag(bulbNodes, 1, { x: 15, y: 58 }, { ...baseCtx, handleMode: 'center' }, null);
+  assert.strictEqual(pushBulb.hitStop, true, 'Hard 220° wrap cap must stop drag even with Constrain Drag OFF');
+  assert.strictEqual(pushBulb.stopReason, 'max_bend', 'Stop reason must be max_bend');
+  assert(pushBulb.path.corners[2].sweepDeg <= 220.5,
+    `Hard 220° wrap cap must prevent >220° inversion even with Constrain Drag OFF, got ${pushBulb.path.corners[2].sweepDeg.toFixed(1)}°`);
+});
+
+// 14. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS
 test('DOM IDs, GitHub Pages relative assets, and right sidebar scroll CSS', () => {
   const rootDir = path.resolve(__dirname, '..');
   const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');

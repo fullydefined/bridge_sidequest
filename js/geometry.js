@@ -239,13 +239,17 @@
 
     // Already circle nodes? Return clean copy
     if (typeof polyPts[0].cx === 'number' && typeof polyPts[0].cy === 'number') {
-      return polyPts.map(nd => ({
-        cx: nd.cx,
-        cy: nd.cy,
-        turn: nd.turn === 1 ? 1 : -1,
-        ...(typeof nd.radius === 'number' && nd.radius > 0 ? { radius: nd.radius } : {}),
-        ...(nd.locked ? { locked: true } : {}),
-      }));
+      return polyPts.map(nd => {
+        const lm = nd.lockMode || (nd.locked ? 'center' : 'none');
+        return {
+          cx: nd.cx,
+          cy: nd.cy,
+          turn: nd.turn === 1 ? 1 : -1,
+          ...(typeof nd.radius === 'number' && nd.radius > 0 ? { radius: nd.radius } : {}),
+          ...(lm !== 'none' ? { lockMode: lm } : {}),
+          ...(nd.lockedAnchor ? { lockedAnchor: { x: nd.lockedAnchor.x, y: nd.lockedAnchor.y } } : {}),
+        };
+      });
     }
 
     const out = [];
@@ -445,10 +449,11 @@
       const s = turns[i];
 
       if (!prevBt || !prevBt.valid || !nextBt || !nextBt.valid) {
+        const lm = nodes[i].lockMode || (nodes[i].locked ? 'center' : 'none');
         corners[i] = {
-          index: i, center: c, vertex: c, actualR: R, requestedR: reqRadii[i],
-          turnSign: s, degenerate: true, isStraight: false,
-          tIn: c, tOut: c, curvePt: c, startAngle: 0, sweep: 0, arcLength: 0,
+          index: i, center: c, vertex: c, virtualPt: c, actualR: R, requestedR: reqRadii[i],
+          turnSign: s, lockMode: lm, locked: lm !== 'none', degenerate: true, isStraight: false,
+          tIn: c, tOut: c, curvePt: c, startAngle: 0, sweep: 0, sweepDeg: 0, arcLength: 0,
         };
         continue;
       }
@@ -479,17 +484,35 @@
         x: c.x + R * Math.cos(midAng),
         y: c.y + R * Math.sin(midAng),
       };
+
+      // Virtual sharp corner V_i (intersection of incoming & outgoing straight bitangent lines)
+      // For bends >= 165° (parallel/pinched legs) or < 2° (flat), gracefully fall back to curvePt
+      let virtualPt = curvePt;
+      if (absSweep >= 0.035 && absSweep <= (165 * Math.PI) / 180) {
+        const dIn = prevBt.u;
+        const dOut = nextBt.u;
+        const det = cross(dIn, dOut);
+        if (Math.abs(det) > 1e-4) {
+          const tParam = cross(sub(tOut, tIn), dOut) / det;
+          const candV = add(tIn, scale(dIn, tParam));
+          if (dist(candV, curvePt) < R * 6.0) virtualPt = candV;
+        }
+      }
+
       const arcLength = R * absSweep;
       if (!isStraight && R < minActualRadius) minActualRadius = R;
+      const lm = nodes[i].lockMode || (nodes[i].locked ? 'center' : 'none');
 
       corners[i] = {
         index: i,
         center: c,
-        vertex: c,
+        vertex: virtualPt,
+        virtualPt,
         actualR: R,
         requestedR: reqRadii[i],
         turnSign: s,
-        locked: !!nodes[i].locked,
+        lockMode: lm,
+        locked: lm !== 'none',
         degenerate: false,
         isStraight,
         tIn,

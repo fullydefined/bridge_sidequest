@@ -1,11 +1,10 @@
 /**
  * Interactive HiDPI CAD Canvas Renderer & Pointer/Keyboard Controller:
- * - Circle-Tangent Belt corners supporting >180° bends (up to ~335°)
- * - Draggable handles sit DIRECTLY ON THE CURVE (zero floating virtual corners!)
- * - Snapped & locked corners STICK permanently where placed when other nodes move!
- * - Lock/Unlock individual corners (L shortcut or floating inspector button)
- * - Freehand Sketch to Closest Fit + Looser Draw Loop mode
- * - DCEL exact solid union rendering (hollow cavities NEVER auto-fill!)
+ * - Three Corner Drag Handle Modes: 'curve' (On-Curve), 'center' (Arc Center), 'virtual' (Virtual Sharp Corner)
+ * - Two Lock Modes: 'center' (Lock Arc Center) & 'full' (Lock Corner Position Fully)
+ * - Smooth 0° -> negative bend crossing (zero 334° pretzels!), 220° max wrap cap
+ * - 3px click deadzone (zero accidental nudges), Hold Alt to temporarily disable snapping
+ * - 60+ FPS live drag (native bead stroke during drag, exact DCEL solid union on release)
  */
 (function (root) {
   'use strict';
@@ -29,6 +28,7 @@
       this.drag = null;
       this.isPanning = false;
       this.spaceDown = false;
+      this.altDown = false;
       this.panStart = null;
       this.cursorWorld = { x: 0, y: 0 };
 
@@ -84,13 +84,35 @@
       this.render();
     }
 
-    getOnCurveHandlePoint(i) {
+    /**
+     * Get the active draggable handle position for corner `i` based on `state.handleMode`:
+     * - 'curve'   : on-curve arc midpoint `corner.curvePt`
+     * - 'center'  : arc center `(cx, cy)`
+     * - 'virtual' : virtual sharp tangent intersection `corner.virtualPt`
+     */
+    getCornerHandlePoint(i) {
+      const mode = this.app.state.handleMode || 'curve';
       const path = this.app.computed.path;
-      if (path && path.corners && path.corners[i] && path.corners[i].curvePt) {
-        return path.corners[i].curvePt;
-      }
       const nd = this.app.state.nodes[i];
+      if (!nd) return { x: 0, y: 0 };
+      if (mode === 'center') return { x: nd.cx, y: nd.cy };
+      if (path && path.corners && path.corners[i]) {
+        if (mode === 'virtual' && path.corners[i].virtualPt) return path.corners[i].virtualPt;
+        if (path.corners[i].curvePt) return path.corners[i].curvePt;
+      }
       return { x: nd.cx, y: nd.cy };
+    }
+
+    /**
+     * Position of the orange Radius Drag Handle for selected unlocked corner `i`.
+     * Placed on arc center for 'curve'/'virtual' modes, and on `curvePt` for 'center' mode (never overlaps!).
+     */
+    getRadiusHandlePoint(i) {
+      const mode = this.app.state.handleMode || 'curve';
+      const path = this.app.computed.path;
+      const cor = path && path.corners && path.corners[i];
+      if (!cor || cor.degenerate || cor.isStraight || !cor.center) return null;
+      return mode === 'center' ? cor.curvePt : cor.center;
     }
 
     hitTest(sx, sy) {
@@ -100,21 +122,21 @@
       const nodeHitPx = 13;
       const edgeHitPx = 9;
 
-      // 0. Selected corner's Radius handle (at circle center)
-      if (st.selectedNode !== null && path && path.corners && path.corners[st.selectedNode]) {
-        const sc = path.corners[st.selectedNode];
-        if (!sc.degenerate && !sc.isStraight && sc.center && !nodes[st.selectedNode].locked) {
-          const cp = this.worldToScreen(sc.center.x, sc.center.y);
-          if (Math.hypot(cp.x - sx, cp.y - sy) < 11) {
+      // 0. Selected unlocked corner's Radius Drag Handle
+      if (st.selectedNode !== null && nodes[st.selectedNode] && !K.isLocked(nodes[st.selectedNode])) {
+        const rPt = this.getRadiusHandlePoint(st.selectedNode);
+        if (rPt) {
+          const rp = this.worldToScreen(rPt.x, rPt.y);
+          if (Math.hypot(rp.x - sx, rp.y - sy) < 11) {
             return { type: 'radius', index: st.selectedNode };
           }
         }
       }
 
-      // 1. On-curve corner handles
+      // 1. Active corner handles (On-Curve, Arc Center, or Virtual Corner)
       let bestNode = -1, bestNodeD = nodeHitPx;
       for (let i = 0; i < nodes.length; i++) {
-        const hp = this.getOnCurveHandlePoint(i);
+        const hp = this.getCornerHandlePoint(i);
         const p = this.worldToScreen(hp.x, hp.y);
         const d = Math.hypot(p.x - sx, p.y - sy);
         if (d < bestNodeD) { bestNodeD = d; bestNode = i; }
@@ -159,6 +181,7 @@
 
       el.addEventListener('pointerdown', (e) => {
         el.setPointerCapture(e.pointerId);
+        this.altDown = e.altKey;
         const sp = getPos(e);
         const wp = this.screenToWorld(sp.x, sp.y);
         this.cursorWorld = wp;
@@ -170,11 +193,10 @@
           return;
         }
 
-        // Right-click on corner: Shift+Right-Click toggles Lock, Right-Click deletes
         if (e.button === 2) {
           const hit = this.hitTest(sp.x, sp.y);
           if (hit && hit.type === 'node') {
-            if (e.shiftKey) this.app.toggleLockNode(hit.index);
+            if (e.shiftKey) this.app.cycleLockNode(hit.index);
             else this.app.deleteNode(hit.index);
           }
           return;
@@ -182,7 +204,6 @@
 
         if (e.button !== 0) return;
 
-        // Freehand Sketch tool
         if (this.app.state.tool === 'freehand') {
           this.freehandPoints = [wp];
           this.drag = { type: 'freehand' };
@@ -191,13 +212,11 @@
           return;
         }
 
-        // Draw Loop tool (loose constraints)
         if (this.app.state.tool === 'draw') {
           this._handleDrawClick(wp, sp);
           return;
         }
 
-        // Add Node tool
         if (this.app.state.tool === 'add') {
           const hit = this.hitTest(sp.x, sp.y);
           if (hit && hit.type === 'edge') this.app.insertNodeOnEdge(hit.index, wp);
@@ -211,6 +230,8 @@
           this.drag = {
             type: 'radius',
             index: hit.index,
+            startScreen: sp,
+            activated: false,
             origNodes: K.cloneNodes(this.app.state.nodes),
             mirrorMap: this.app.state.symmetry ? K.analyzeSymmetry(this.app.state.nodes).mirrorMap : null,
             moved: false,
@@ -219,22 +240,28 @@
         } else if (hit && hit.type === 'node') {
           this.app.selectNode(hit.index);
           const nd = this.app.state.nodes[hit.index];
+          const handlePt = this.getCornerHandlePoint(hit.index);
           this.drag = {
             type: 'node',
             index: hit.index,
+            startScreen: sp,
             startWorld: wp,
+            handleOffset: G.sub(handlePt, wp),
             origCenter: { x: nd.cx, y: nd.cy },
+            activated: false,
             origNodes: K.cloneNodes(this.app.state.nodes),
             mirrorMap: this.app.state.symmetry ? K.analyzeSymmetry(this.app.state.nodes).mirrorMap : null,
             moved: false,
           };
-          el.style.cursor = nd.locked ? 'not-allowed' : 'grabbing';
+          el.style.cursor = K.isLocked(nd) ? 'not-allowed' : 'grabbing';
         } else if (hit && hit.type === 'edge') {
           this.app.selectNode(null);
           this.drag = {
             type: 'edge',
             index: hit.index,
+            startScreen: sp,
             startWorld: wp,
+            activated: false,
             origNodes: K.cloneNodes(this.app.state.nodes),
             mirrorMap: this.app.state.symmetry ? K.analyzeSymmetry(this.app.state.nodes).mirrorMap : null,
             moved: false,
@@ -250,6 +277,7 @@
       });
 
       el.addEventListener('pointermove', (e) => {
+        this.altDown = e.altKey;
         const sp = getPos(e);
         const wp = this.screenToWorld(sp.x, sp.y);
         this.cursorWorld = wp;
@@ -271,6 +299,13 @@
             }
             return;
           }
+
+          // 3-pixel click deadzone: clicking a corner cleanly selects it without accidental movement!
+          if (!this.drag.activated) {
+            if (Math.hypot(sp.x - this.drag.startScreen.x, sp.y - this.drag.startScreen.y) < 3) return;
+            this.drag.activated = true;
+          }
+
           if (this.drag.type === 'radius') {
             this._handleRadiusDrag(wp);
             return;
@@ -321,14 +356,16 @@
             this.render();
             return;
           }
-          if (this.drag.moved) {
-            this.app.commitHistory(this.drag.type === 'radius' ? 'Drag corner radius' : 'Move corner');
-          }
+          const wasMoved = this.drag.moved;
+          const wasRadius = this.drag.type === 'radius';
           this.drag = null;
           this.activeSnap = null;
           this.deadStopFeedback = null;
           el.style.cursor = 'default';
-          this.app.recomputeAll(true);
+          if (wasMoved) {
+            this.app.recomputeAll(true);
+            this.app.commitHistory(wasRadius ? 'Drag corner radius' : 'Move corner');
+          }
           this.render();
         }
       });
@@ -359,6 +396,7 @@
       }, { passive: false });
 
       window.addEventListener('keydown', (e) => {
+        if (e.key === 'Alt') this.altDown = true;
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) return;
         if (e.code === 'Space') {
           this.spaceDown = true;
@@ -366,7 +404,7 @@
         } else if (e.key === 'f' || e.key === 'F') {
           this.fitView();
         } else if ((e.key === 'l' || e.key === 'L') && this.app.state.selectedNode !== null) {
-          this.app.toggleLockNode(this.app.state.selectedNode);
+          this.app.cycleLockNode(this.app.state.selectedNode);
         } else if (e.key === 'Escape') {
           if (this.app.state.tool === 'draw' || this.app.state.tool === 'freehand') {
             this.drawPoints = [];
@@ -398,6 +436,7 @@
       });
 
       window.addEventListener('keyup', (e) => {
+        if (e.key === 'Alt') this.altDown = false;
         if (e.code === 'Space') { this.spaceDown = false; el.style.cursor = 'default'; }
       });
 
@@ -411,10 +450,11 @@
         rMin: st.rMin,
         stepoverFactor: st.stepoverFactor,
         symmetry: st.symmetry,
-        looseMode: !st.deadStopRadius && !st.deadStopBox,
+        handleMode: st.handleMode || 'curve',
         deadStopRadius: st.deadStopRadius,
         deadStopBox: st.deadStopBox,
         deadStopSelfCross: st.deadStopRadius || st.deadStopBox,
+        disableAllSnaps: this.altDown,
         snapBox: st.snapBox,
         snapStepover: st.snapStepover,
         snapAlign: st.snapAlign,
@@ -433,29 +473,38 @@
       const path = this.app.computed.path;
       const corner = path && path.corners && path.corners[idx];
       if (!corner || corner.degenerate) return;
-      const curvePt = corner.curvePt;
-      const newR = Math.max(st.rMin, Math.min(180, G.dist(wp, curvePt)));
 
-      // Keep the on-curve apex point FIXED while changing radius R!
-      const dirToC = G.normalize(G.sub(corner.center, curvePt));
-      const newCenter = G.add(curvePt, G.scale(dirToC, newR));
+      const mode = st.handleMode || 'curve';
+      let newR, newCenter;
+      if (mode === 'center') {
+        // Radius handle is on the curve; keep center FIXED and drag radius directly!
+        newR = Math.max(st.rMin, Math.min(180, G.dist(wp, corner.center)));
+        newCenter = corner.center;
+      } else {
+        // Radius handle is at center; keep on-curve apex FIXED while changing radius!
+        const curvePt = corner.curvePt;
+        newR = Math.max(st.rMin, Math.min(180, G.dist(wp, curvePt)));
+        const dirToC = G.normalize(G.sub(corner.center, curvePt));
+        newCenter = G.add(curvePt, G.scale(dirToC, newR));
+      }
 
-      const cand = K.cloneNodes(this.app.state.nodes);
+      let cand = K.cloneNodes(this.app.state.nodes);
       cand[idx].radius = Number(newR.toFixed(1));
       cand[idx].cx = newCenter.x;
       cand[idx].cy = newCenter.y;
       if (st.symmetry && this.drag.mirrorMap) {
         const m = this.drag.mirrorMap[idx];
         if (m === idx) cand[idx].cx = 0;
-        else if (m >= 0) {
+        else if (m >= 0 && !K.isLocked(cand[m])) {
           cand[m].radius = cand[idx].radius;
           cand[m].cx = -newCenter.x;
           cand[m].cy = newCenter.y;
         }
       }
+      cand = K.enforceFullLockedAnchors(cand, st.rMin, st.symmetry, this.drag.mirrorMap);
 
       const ctx = this._buildConstraintContext();
-      if (ctx.looseMode || K.evaluateHardConstraints(cand, ctx).valid) {
+      if (K.evaluateHardConstraints(cand, ctx).valid) {
         this.drag.moved = true;
         this.app.setNodesLive(cand);
         this.render();
@@ -468,12 +517,25 @@
       let res;
 
       if (this.drag.type === 'node') {
-        // 1:1 translation of circle center matching on-curve mouse delta!
-        const targetCenter = {
-          x: this.drag.origCenter.x + (wp.x - this.drag.startWorld.x),
-          y: this.drag.origCenter.y + (wp.y - this.drag.startWorld.y),
-        };
-        res = K.solveVertexDrag(currNodes, this.drag.index, targetCenter, ctx, this.drag.mirrorMap);
+        const mode = this.app.state.handleMode || 'curve';
+        let targetPt;
+        if (mode === 'center') {
+          targetPt = {
+            x: this.drag.origCenter.x + (wp.x - this.drag.startWorld.x),
+            y: this.drag.origCenter.y + (wp.y - this.drag.startWorld.y),
+          };
+        } else {
+          // On-Curve or Virtual Corner mode: target handle point directly under cursor!
+          targetPt = G.add(wp, this.drag.handleOffset);
+        }
+        res = K.solveVertexDrag(currNodes, this.drag.index, targetPt, ctx, this.drag.mirrorMap);
+
+        // If corner flipped cleanly across 0° into negative bend, update center drag anchor to prevent rubber-band!
+        if (res.didFlip) {
+          this.drag.startWorld = wp;
+          this.drag.origCenter = { x: res.nodes[this.drag.index].cx, y: res.nodes[this.drag.index].cy };
+          this.drag.handleOffset = { x: 0, y: 0 };
+        }
       } else {
         const origA = this.drag.origNodes[this.drag.index];
         const currA = currNodes[this.drag.index];
@@ -487,10 +549,7 @@
 
       if (res.stopReason !== 'locked') this.drag.moved = true;
       this.activeSnap = res.snapInfo;
-      const fbPos = res.path && res.path.corners && res.path.corners[this.drag.index]
-        ? res.path.corners[this.drag.index].curvePt
-        : { x: res.nodes[this.drag.index].cx, y: res.nodes[this.drag.index].cy };
-
+      const fbPos = this.getCornerHandlePoint(this.drag.index);
       this.deadStopFeedback = res.hitStop ? {
         reason: res.stopReason, detail: res.stopDetail, pos: fbPos,
       } : null;
@@ -517,7 +576,11 @@
         }
       }
 
-      this.drawPoints.push(pt);
+      // Guard accidental double-click duplicate point
+      const prev = this.drawPoints[this.drawPoints.length - 1];
+      if (!prev || G.dist(prev, pt) > 2.0) {
+        this.drawPoints.push(pt);
+      }
       this.render();
     }
 
@@ -541,6 +604,8 @@
           pts = mirrored;
         }
       }
+      // Untangle any accidental crossing in clicked loop before creating corners
+      pts = K.untanglePolygonPoints(pts);
       let cNodes = G.polygonToCircleNodes(pts, this.app.state.rMin);
       if (this.app.state.symmetry) cNodes = K.enforceXSymmetry(cNodes, 'left', this.app.state.rMin);
       this.drawPoints = [];
@@ -642,9 +707,7 @@
       ctx.strokeStyle = 'rgba(168, 85, 247, 0.55)';
       ctx.lineWidth = 1.25;
       ctx.setLineDash([8, 5, 2, 5]);
-      ctx.beginPath();
-      ctx.moveTo(o.x, 0); ctx.lineTo(o.x, h);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(o.x, 0); ctx.lineTo(o.x, h); ctx.stroke();
       ctx.fillStyle = 'rgba(192, 132, 252, 0.85)';
       ctx.font = '600 10px system-ui, sans-serif';
       ctx.textAlign = 'left';
@@ -756,8 +819,8 @@
       const nodes = st.nodes;
       if (!path || !path.primitives || path.primitives.length === 0) return;
 
-      // 1. Merged 2D Solid Footprint (DCEL exact union — hollow cavities NEVER filled!)
-      if (st.showSolidBead && union && union.bodies && union.bodies.length > 0) {
+      // 1. Merged 2D Solid Footprint (DCEL when idle; silky-fast native stroke during active drag!)
+      if (st.showSolidBead && union && union.bodies && union.bodies.length > 0 && !this.drag) {
         ctx.save();
         ctx.beginPath();
         for (const body of union.bodies) {
@@ -773,7 +836,7 @@
       } else if (st.showSolidBead) {
         ctx.save();
         this._traceCenterline(ctx, path);
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.34)';
         ctx.lineWidth = st.lw * this.scale;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -785,13 +848,11 @@
       const boxCheck = this.app.computed.boxCheck;
       if (boxCheck && !boxCheck.inside && boxCheck.violatingPrimitives) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(239, 68, 68, 0.6)';
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.55)';
         ctx.lineWidth = st.lw * this.scale;
         ctx.lineCap = 'round';
         for (const v of boxCheck.violatingPrimitives) {
-          ctx.beginPath();
-          this._traceSinglePrimitive(ctx, v.prim);
-          ctx.stroke();
+          ctx.beginPath(); this._traceSinglePrimitive(ctx, v.prim); ctx.stroke();
         }
         ctx.restore();
       }
@@ -824,7 +885,23 @@
         ctx.restore();
       }
 
-      // 4. Center of Mass Crosshair
+      // 4. Optional Virtual Corner Construction Lines (in 'virtual' mode)
+      if (st.showControlCage && st.handleMode === 'virtual' && path.corners && path.corners.length >= 3) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        for (const c of path.corners) {
+          if (!c.virtualPt || !c.tIn || !c.tOut) continue;
+          const v = this.worldToScreen(c.virtualPt.x, c.virtualPt.y);
+          const ti = this.worldToScreen(c.tIn.x, c.tIn.y);
+          const to = this.worldToScreen(c.tOut.x, c.tOut.y);
+          ctx.beginPath(); ctx.moveTo(ti.x, ti.y); ctx.lineTo(v.x, v.y); ctx.lineTo(to.x, to.y); ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 5. Center of Mass Crosshair
       if (st.showCentroid && union && union.totalAreaMm2 > 1) {
         const cm = this.worldToScreen(union.centroid.x, union.centroid.y);
         ctx.save();
@@ -838,16 +915,18 @@
         ctx.restore();
       }
 
-      // 5. On-Curve Corner Handles + Lock Rings + Selected Corner Radius Drag Handle
+      // 6. Corner Handles (On-Curve / Arc Center / Virtual Corner) + Distinct Dual-Lock Badges!
       if (st.showControlCage) {
         const selIdx = st.selectedNode;
         const symMap = st.symmetry ? K.analyzeSymmetry(nodes).mirrorMap : null;
         const mirOfSel = (selIdx !== null && symMap) ? symMap[selIdx] : -1;
+        const mode = st.handleMode || 'curve';
 
         for (let i = 0; i < nodes.length; i++) {
-          const hp = this.getOnCurveHandlePoint(i);
+          const cor = path.corners[i];
+          const hp = this.getCornerHandlePoint(i);
           const p = this.worldToScreen(hp.x, hp.y);
-          const isLocked = !!nodes[i].locked;
+          const lockMode = K.getLockMode(nodes[i]);
           const isSel = (i === selIdx);
           const isMirSel = (i === mirOfSel && i !== selIdx);
           const isHov = (this.hover && this.hover.type === 'node' && this.hover.index === i);
@@ -855,53 +934,85 @@
 
           ctx.save();
 
-          // Locked amber outer ring
-          if (isLocked) {
+          // In 'center' mode, draw subtle radial dashed link from center handle to curve
+          if (mode === 'center' && cor && cor.curvePt) {
+            const cp = this.worldToScreen(cor.curvePt.x, cor.curvePt.y);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(cp.x, cp.y); ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          // Distinct visual rings for Lock Center (amber) vs Lock Full (rose-red diamond/ring!)
+          if (lockMode === 'center') {
             ctx.beginPath();
             ctx.arc(p.x, p.y, rad + 4, 0, Math.PI * 2);
             ctx.strokeStyle = '#f59e0b';
             ctx.lineWidth = 2;
             ctx.stroke();
+            // Also mark fixed arc center with a small amber pin if handle isn't on center
+            if (mode !== 'center' && cor && cor.center) {
+              const cc = this.worldToScreen(cor.center.x, cor.center.y);
+              ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
+              ctx.setLineDash([2, 2]);
+              ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(cc.x, cc.y); ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.fillStyle = '#f59e0b';
+              ctx.beginPath(); ctx.arc(cc.x, cc.y, 3, 0, Math.PI * 2); ctx.fill();
+            }
+          } else if (lockMode === 'full') {
+            // Double crimson lock ring + square anchor frame
+            ctx.strokeStyle = '#f43f5e';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(p.x - (rad + 3.5), p.y - (rad + 3.5), (rad + 3.5) * 2, (rad + 3.5) * 2);
           }
 
           ctx.beginPath();
           ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-          ctx.fillStyle = isLocked ? '#f59e0b'
+          ctx.fillStyle = lockMode === 'full' ? '#f43f5e'
+            : lockMode === 'center' ? '#f59e0b'
             : isSel ? '#facc15'
             : isMirSel ? '#c084fc'
             : isHov ? '#38bdf8'
+            : mode === 'center' ? '#0ea5e9'
+            : mode === 'virtual' ? '#334155'
             : '#0f172a';
           ctx.fill();
           ctx.lineWidth = isSel || isHov ? 2.2 : 1.7;
-          ctx.strokeStyle = isLocked ? '#fef3c7' : isSel ? '#fef08a' : isMirSel ? '#e9d5ff' : '#e2e8f0';
+          ctx.strokeStyle = lockMode === 'full' ? '#ffe4e6'
+            : lockMode === 'center' ? '#fef3c7'
+            : isSel ? '#fef08a' : isMirSel ? '#e9d5ff' : '#e2e8f0';
           ctx.stroke();
 
-          // Draggable Corner Radius handle for selected unlocked corner
-          if (isSel && !isLocked && path.corners[i] && !path.corners[i].isStraight && path.corners[i].center) {
-            const c = path.corners[i];
-            const cs = this.worldToScreen(c.center.x, c.center.y);
-            ctx.strokeStyle = 'rgba(251, 146, 60, 0.75)';
-            ctx.lineWidth = 1.4;
-            ctx.setLineDash([3, 3]);
-            ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(cs.x, cs.y); ctx.stroke();
-            ctx.setLineDash([]);
+          // Draggable Corner Radius Handle for selected unlocked corner
+          if (isSel && lockMode === 'none') {
+            const rPt = this.getRadiusHandlePoint(i);
+            if (rPt) {
+              const rs = this.worldToScreen(rPt.x, rPt.y);
+              ctx.strokeStyle = 'rgba(251, 146, 60, 0.75)';
+              ctx.lineWidth = 1.4;
+              ctx.setLineDash([3, 3]);
+              ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(rs.x, rs.y); ctx.stroke();
+              ctx.setLineDash([]);
 
-            const isRHov = this.hover && this.hover.type === 'radius';
-            ctx.fillStyle = isRHov ? '#fde047' : '#f97316';
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath(); ctx.arc(cs.x, cs.y, isRHov ? 6 : 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+              const isRHov = this.hover && this.hover.type === 'radius';
+              ctx.fillStyle = isRHov ? '#fde047' : '#f97316';
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath(); ctx.arc(rs.x, rs.y, isRHov ? 6 : 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            }
           }
 
-          if (st.showCornerLabels && (isSel || isHov) && path.corners[i] && !path.corners[i].degenerate) {
-            const c = path.corners[i];
-            const deg = (c.sweepDeg || 0).toFixed(0);
-            const label = `${isLocked ? '🔒 ' : ''}C${i} ${deg}° R=${c.actualR.toFixed(1)}`;
+          if (st.showCornerLabels && (isSel || isHov) && cor && !cor.degenerate) {
+            const deg = (cor.sweepDeg || 0).toFixed(0);
+            const lkTag = lockMode === 'full' ? '🔐 ' : lockMode === 'center' ? '🔒 ' : '';
+            const label = `${lkTag}C${i} ${deg}° R=${cor.actualR.toFixed(1)}`;
             ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
             const tw = ctx.measureText(label).width;
             ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
             ctx.fillRect(p.x + 10, p.y - 16, tw + 8, 16);
-            ctx.fillStyle = isLocked ? '#fde68a' : '#e2e8f0';
+            ctx.fillStyle = lockMode === 'full' ? '#fda4af' : lockMode === 'center' ? '#fde68a' : '#e2e8f0';
             ctx.textAlign = 'left';
             ctx.fillText(label, p.x + 14, p.y - 4);
           }
@@ -1085,9 +1196,11 @@
       if (!fb || !fb.pos) return;
       const s = this.worldToScreen(fb.pos.x, fb.pos.y);
       const label = fb.reason === 'locked'
-        ? 'LOCKED CORNER (PRESS L TO UNLOCK)'
+        ? 'LOCKED CORNER (PRESS L TO CYCLE)'
+        : fb.reason === 'max_bend'
+        ? 'MAX BEND LIMIT (220°)'
         : fb.reason === 'min_radius'
-        ? 'LIMIT: MIN RADIUS / MAX BEND'
+        ? 'LIMIT: MIN RADIUS'
         : fb.reason === 'design_space'
         ? 'LIMIT: DESIGN SPACE EDGE'
         : 'LIMIT: SELF-CROSS';

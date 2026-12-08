@@ -139,11 +139,48 @@ button, select, input {
   color: #fde68a;
 }
 
-#btn-node-lock.locked {
+.lock-seg {
+  display: inline-flex;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+.lock-seg-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lock-seg-btn:hover { color: var(--text); }
+.lock-seg-btn.active {
+  background: #334155;
+  color: #f8fafc;
+  font-weight: 600;
+}
+#btn-lock-center.active {
   background: rgba(245, 158, 11, 0.25);
-  border-color: var(--amber);
   color: #fde68a;
-  font-weight: 700;
+}
+#btn-lock-full.active {
+  background: rgba(244, 63, 94, 0.28);
+  color: #fecdd3;
+}
+
+.hint-text kbd {
+  background: #334155;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text);
 }
 
 .btn-primary {

@@ -38,6 +38,7 @@
         rMin: Number(bead.lw.toFixed(2)),
         stepoverFactor: C.ASSIGNMENT_LIMITS.stepoverDefault,
         symmetry: true,
+        handleMode: 'curve', // 'curve' | 'center' | 'virtual'
         deadStopRadius: false,
         deadStopBox: false,
 
@@ -104,8 +105,11 @@
       const dsEdges = G.buildDesignSpaceEdges(dsPoly);
       const path = G.computeFilletedPath(st.nodes, st.rMin, { clampForRender: true });
       const boxCheck = G.checkPathInsideDesignSpace(path, dsPoly, st.lw, 0.04);
-      const union = BU.computeSolidUnion(path, st.lw, { maxArcDeg: includeHeavy ? 8.0 : 12.0 });
-      const adjacency = K.analyzeBeadAdjacency(path, st.lw, st.rMin, st.stepoverFactor);
+      // During live drag (includeHeavy === false), skip heavy DCEL boolean union for silky 60+ FPS!
+      const union = includeHeavy
+        ? BU.computeSolidUnion(path, st.lw, { maxArcDeg: 8.0 })
+        : this.computed.union;
+      const adjacency = K.analyzeBeadAdjacency(path, st.lw, st.rMin, st.stepoverFactor, { fast: !includeHeavy });
       const metrics = O.computeMetrics(path, union, adjacency, boxCheck, st);
 
       this.computed = {
@@ -268,33 +272,60 @@
       if (this.canvas) this.canvas.render();
     }
 
-    toggleLockNode(index) {
+    setNodeLockMode(index, lockMode) {
       if (index === null || index < 0 || index >= this.state.nodes.length) return;
       const nodes = K.cloneNodes(this.state.nodes);
-      const nextLocked = !nodes[index].locked;
-      if (nextLocked) nodes[index].locked = true;
-      else delete nodes[index].locked;
+      const path = this.computed.path;
+      const applyLock = (idx, mode) => {
+        if (mode === 'none') {
+          delete nodes[idx].lockMode;
+          delete nodes[idx].locked;
+          delete nodes[idx].lockedAnchor;
+        } else {
+          nodes[idx].lockMode = mode;
+          nodes[idx].locked = true;
+          if (mode === 'full') {
+            const cor = path && path.corners && path.corners[idx];
+            const pt = (cor && cor.curvePt) ? cor.curvePt : { x: nodes[idx].cx, y: nodes[idx].cy };
+            nodes[idx].lockedAnchor = { x: pt.x, y: pt.y };
+          } else {
+            delete nodes[idx].lockedAnchor;
+          }
+        }
+      };
 
+      applyLock(index, lockMode);
       if (this.state.symmetry) {
         const m = K.analyzeSymmetry(nodes).mirrorMap[index];
-        if (m >= 0 && m !== index) {
-          if (nextLocked) nodes[m].locked = true;
-          else delete nodes[m].locked;
-        }
+        if (m >= 0 && m !== index) applyLock(m, lockMode);
       }
+
       this.state.nodes = nodes;
       this.recomputeAll(true);
-      this.commitHistory(nextLocked ? `Lock corner ${index}` : `Unlock corner ${index}`);
+      const labels = { none: 'Unlocked', center: 'Locked Arc Center', full: 'Locked Corner Fully' };
+      this.commitHistory(`${labels[lockMode]} (C${index})`);
       this._updateUI();
       this.canvas.render();
-      this.showToast(nextLocked ? `Locked corner ${index} in place` : `Unlocked corner ${index}`);
+      this.showToast(`${labels[lockMode]} on corner C${index}`);
+    }
+
+    cycleLockNode(index) {
+      if (index === null || index < 0 || index >= this.state.nodes.length) return;
+      const cur = K.getLockMode(this.state.nodes[index]);
+      const next = cur === 'none' ? 'center' : cur === 'center' ? 'full' : 'none';
+      this.setNodeLockMode(index, next);
     }
 
     unlockAllNodes() {
       const nodes = K.cloneNodes(this.state.nodes);
       let count = 0;
       for (const nd of nodes) {
-        if (nd.locked) { delete nd.locked; count++; }
+        if (K.isLocked(nd)) {
+          delete nd.lockMode;
+          delete nd.locked;
+          delete nd.lockedAnchor;
+          count++;
+        }
       }
       if (count === 0) { this.showToast('No corners are currently locked'); return; }
       this.state.nodes = nodes;
@@ -308,17 +339,31 @@
     flipBendSelectedNode() {
       const idx = this.state.selectedNode;
       if (idx === null) return;
-      if (this.state.nodes[idx].locked) {
+      if (K.isLocked(this.state.nodes[idx])) {
         this.showToast('Corner is locked (unlock first to flip bend)');
         return;
       }
       const nodes = K.cloneNodes(this.state.nodes);
-      nodes[idx].turn = nodes[idx].turn === 1 ? -1 : 1;
-      if (this.state.symmetry) {
-        const m = K.analyzeSymmetry(nodes).mirrorMap[idx];
-        if (m >= 0 && m !== idx && !nodes[m].locked) nodes[m].turn = nodes[idx].turn;
+      const path = this.computed.path;
+      const reflectNode = (i) => {
+        const cor = path && path.corners && path.corners[i];
+        const pt = (cor && cor.curvePt) ? cor.curvePt : { x: nodes[i].cx, y: nodes[i].cy };
+        nodes[i].cx = 2 * pt.x - nodes[i].cx;
+        nodes[i].cy = 2 * pt.y - nodes[i].cy;
+        nodes[i].turn = nodes[i].turn === 1 ? -1 : 1;
+      };
+      reflectNode(idx);
+      const mirrorMap = this.state.symmetry ? K.analyzeSymmetry(nodes).mirrorMap : null;
+      if (mirrorMap) {
+        const m = mirrorMap[idx];
+        if (m >= 0 && m !== idx && !K.isLocked(nodes[m])) {
+          nodes[m].cx = -nodes[idx].cx;
+          nodes[m].cy = nodes[idx].cy;
+          nodes[m].turn = nodes[idx].turn;
+        }
       }
-      this.state.nodes = nodes;
+      const synced = K.enforceFullLockedAnchors(nodes, this.state.rMin, this.state.symmetry, mirrorMap);
+      this.state.nodes = synced;
       this.recomputeAll(true);
       this.commitHistory('Flip corner bend direction');
       this._updateUI();
@@ -328,9 +373,9 @@
     nudgeSelectedNode(dx, dy) {
       const idx = this.state.selectedNode;
       if (idx === null) return;
-      if (this.state.nodes[idx].locked) { this.showToast('Corner is locked (press L to unlock)'); return; }
-      const cur = this.state.nodes[idx];
-      const target = { x: cur.cx + dx, y: cur.cy + dy };
+      if (K.isLocked(this.state.nodes[idx])) { this.showToast('Corner is locked (press L to unlock)'); return; }
+      const curHandle = this.canvas.getCornerHandlePoint(idx);
+      const target = { x: curHandle.x + dx, y: curHandle.y + dy };
       const ctx = this.canvas._buildConstraintContext();
       ctx.snapBox = false; ctx.snapStepover = false; ctx.snapAlign = false; ctx.snapGrid = false;
       const mirrorMap = this.state.symmetry ? K.analyzeSymmetry(this.state.nodes).mirrorMap : null;
@@ -351,13 +396,17 @@
       const a = seg ? seg.a : { x: nodes[edgeIndex].cx, y: nodes[edgeIndex].cy };
       const b = seg ? seg.b : { x: nodes[(edgeIndex + 1) % n].cx, y: nodes[(edgeIndex + 1) % n].cy };
       const cp = G.closestPointOnSegment(worldPt, a, b);
+      const segLen = G.dist(a, b);
+      // Keep inserted point cleanly away from tangent endpoints so newly added corner starts smooth (0°)!
       const dir = G.normalize(G.sub(b, a));
+      const pad = segLen > this.state.rMin * 2.5 ? this.state.rMin * 0.8 : 0;
+      const projT = G.clamp(G.dot(G.sub(cp, a), dir), pad, Math.max(pad, segLen - pad));
+      const ptOnLine = G.add(a, G.scale(dir, projT));
       const turn = nodes[edgeIndex].turn || -1;
-      // Place circle center inset by rMin on the turn side so newly inserted corner sits cleanly ON the clicked edge!
       const nSide = turn > 0 ? { x: -dir.y, y: dir.x } : { x: dir.y, y: -dir.x };
       const newNode = {
-        cx: cp.x + nSide.x * this.state.rMin,
-        cy: cp.y + nSide.y * this.state.rMin,
+        cx: ptOnLine.x + nSide.x * this.state.rMin,
+        cy: ptOnLine.y + nSide.y * this.state.rMin,
         turn,
       };
 
@@ -463,15 +512,18 @@
       const cur = this.state.nodes[idx];
       const snap = K.computeCircleSnap(this.state.nodes, idx, { x: cur.cx, y: cur.cy }, ctx, mirrorMap);
       if (snap.snapInfo && (snap.snapInfo.type === 'box-corner' || snap.snapInfo.type === 'box-edge')) {
-        const cand = K.applyCircleMove(this.state.nodes, idx, snap.center, this.state.symmetry, mirrorMap, this.state.rMin);
-        if (cand && (ctx.looseMode || K.evaluateHardConstraints(cand, ctx).valid)) {
-          this.state.nodes = cand;
-          this.recomputeAll(true);
-          this.commitHistory('Snap corner flush to box');
-          this._updateUI();
-          this.canvas.render();
-          this.showToast('Snapped rounded corner outer bead flush to design space!');
-          return;
+        const candRaw = K.applyCircleMove(this.state.nodes, idx, snap.center, this.state.symmetry, mirrorMap, this.state.rMin);
+        if (candRaw) {
+          const cand = K.enforceFullLockedAnchors(candRaw, this.state.rMin, this.state.symmetry, mirrorMap);
+          if (ctx.looseMode || K.evaluateHardConstraints(cand, ctx).valid) {
+            this.state.nodes = cand;
+            this.recomputeAll(true);
+            this.commitHistory('Snap corner flush to box');
+            this._updateUI();
+            this.canvas.render();
+            this.showToast('Snapped rounded corner outer bead flush to design space!');
+            return;
+          }
         }
       }
       this.showToast('Move corner closer to a design space wall to snap flush');
@@ -688,6 +740,9 @@
       document.getElementById('btn-symmetry').classList.toggle('active', st.symmetry);
       document.getElementById('btn-deadstop').classList.toggle('active', st.deadStopRadius || st.deadStopBox);
 
+      document.querySelectorAll('#handle-mode-pills button').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.hmode === (st.handleMode || 'curve'));
+      });
       document.querySelectorAll('#so-presets button').forEach(btn => {
         btn.classList.toggle('active', Math.abs(Number(btn.dataset.so) - st.stepoverFactor) < 0.005);
       });
@@ -707,20 +762,22 @@
       bar.classList.remove('hidden');
       const node = this.state.nodes[idx];
       const corner = this.computed.path && this.computed.path.corners[idx];
-      const pt = (corner && corner.curvePt) ? corner.curvePt : { x: node.cx, y: node.cy };
+      const pt = this.canvas ? this.canvas.getCornerHandlePoint(idx) : { x: node.cx, y: node.cy };
       const effR = K.effRadius(node, this.state.rMin);
       const deg = corner && corner.sweepDeg ? `${corner.sweepDeg.toFixed(0)}°` : '';
+      const lm = K.getLockMode(node);
 
       document.getElementById('node-title').textContent = `C${idx}${deg ? ' · ' + deg : ''}`;
-      const lockBtn = document.getElementById('btn-node-lock');
-      if (lockBtn) {
-        lockBtn.textContent = node.locked ? '🔒 Locked' : '🔓 Lock';
-        lockBtn.classList.toggle('locked', !!node.locked);
-      }
+      document.getElementById('btn-lock-none').classList.toggle('active', lm === 'none');
+      document.getElementById('btn-lock-center').classList.toggle('active', lm === 'center');
+      document.getElementById('btn-lock-full').classList.toggle('active', lm === 'full');
 
       const xIn = document.getElementById('node-x');
       const yIn = document.getElementById('node-y');
       const rIn = document.getElementById('node-r');
+      xIn.disabled = lm !== 'none';
+      yIn.disabled = lm !== 'none';
+      rIn.disabled = lm !== 'none';
       if (document.activeElement !== xIn) xIn.value = pt.x.toFixed(1);
       if (document.activeElement !== yIn) yIn.value = pt.y.toFixed(1);
       if (document.activeElement !== rIn) rIn.value = (corner && corner.actualR > 0 ? corner.actualR : effR).toFixed(1);
@@ -915,21 +972,20 @@
         e.target.value = '';
       });
 
-      // Selected Corner Inspector (edits shift the circle center by delta of on-curve point!)
+      // Selected Corner Inspector (moves active handle point to typed X, Y!)
       const updateSelectedCoord = () => {
         const idx = this.state.selectedNode;
         if (idx === null) return;
-        if (this.state.nodes[idx].locked) { this.showToast('Corner is locked'); this._updateNodeInspector(); return; }
+        if (K.isLocked(this.state.nodes[idx])) { this.showToast('Corner is locked'); this._updateNodeInspector(); return; }
         const nx = parseFloat(document.getElementById('node-x').value);
         const ny = parseFloat(document.getElementById('node-y').value);
         if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
-        const curCurve = this.canvas.getOnCurveHandlePoint(idx);
-        const curNode = this.state.nodes[idx];
-        const newCenter = { x: curNode.cx + (nx - curCurve.x), y: curNode.cy + (ny - curCurve.y) };
+        const ctx = this.canvas._buildConstraintContext();
+        ctx.snapBox = false; ctx.snapStepover = false; ctx.snapAlign = false; ctx.snapGrid = false;
         const mirrorMap = this.state.symmetry ? K.analyzeSymmetry(this.state.nodes).mirrorMap : null;
-        const moved = K.applyCircleMove(this.state.nodes, idx, newCenter, this.state.symmetry, mirrorMap, this.state.rMin);
-        if (moved) {
-          this.state.nodes = moved;
+        const res = K.solveVertexDrag(this.state.nodes, idx, { x: nx, y: ny }, ctx, mirrorMap);
+        if (res && res.nodes) {
+          this.state.nodes = res.nodes;
           this.recomputeAll(true);
           this.commitHistory('Edit corner coordinates');
           this._updateUI();
@@ -961,8 +1017,19 @@
         this._updateUI();
         this.canvas.render();
       });
-      on('btn-node-lock', 'click', () => {
-        if (this.state.selectedNode !== null) this.toggleLockNode(this.state.selectedNode);
+      on('btn-lock-none', 'click', () => { if (this.state.selectedNode !== null) this.setNodeLockMode(this.state.selectedNode, 'none'); });
+      on('btn-lock-center', 'click', () => { if (this.state.selectedNode !== null) this.setNodeLockMode(this.state.selectedNode, 'center'); });
+      on('btn-lock-full', 'click', () => { if (this.state.selectedNode !== null) this.setNodeLockMode(this.state.selectedNode, 'full'); });
+
+      document.querySelectorAll('#handle-mode-pills button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this.state.handleMode = btn.dataset.hmode;
+          this._syncInputsFromState();
+          this._updateNodeInspector();
+          this.canvas.render();
+          const names = { curve: 'On-Curve handles', center: 'Arc Center handles', virtual: 'Virtual Corner handles' };
+          this.showToast(`Drag mode: ${names[this.state.handleMode]}`);
+        });
       });
       on('btn-node-flip', 'click', () => this.flipBendSelectedNode());
       on('btn-node-snap-box', 'click', () => this.snapSelectedNodeFlushToBox());
