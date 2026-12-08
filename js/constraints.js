@@ -527,7 +527,7 @@
   }
 
   function evaluateHardConstraints(nodes, ctx) {
-    const path = G.computeFilletedPath(nodes, ctx.rMin, { clampForRender: false });
+    const path = G.computeFilletedPath(nodes, ctx.rMin, { clampForRender: false, maxWrapDeg: ctx.maxWrapDeg });
 
     // Even in loose/free mode, never allow an inverted >220° pretzel wrap!
     if (hasExcessiveWrapViolation(path)) {

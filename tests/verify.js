@@ -138,10 +138,12 @@ test('Corners support >180° bends (185°–220°) while blocking 270°+ flip-ov
   const step = E.exportSTEP(path, lw, 50, { name: 'over180_bend', union });
   assert.strictEqual(E.verifyStepManifold(step).ok, true, '>180° bend STEP must be manifold');
 
-  // Verify extreme ~270° flip-over IS rejected by the 220° cap!
+  // Verify extreme ~270° flip-over IS rejected by the default 220° cap, and custom maxWrapDeg overrides cleanly!
   const extremeNodes = nodes.map((nd, i) => i === 2 ? { ...nd, turn: 1 } : nd);
   const extremePath = G.computeFilletedPath(extremeNodes, rMin, { clampForRender: false });
-  assert.strictEqual(extremePath.valid, false, 'Flipped ~270° corner must be rejected by 220° max wrap cap');
+  assert.strictEqual(extremePath.valid, false, 'Flipped ~270° corner must be rejected by default 220° max wrap cap');
+  const tightCapPath = G.computeFilletedPath(nodes, rMin, { clampForRender: false, maxWrapDeg: 180 });
+  assert.strictEqual(tightCapPath.valid, false, 'Custom maxWrapDeg=180° must reject ~200° bulb');
 });
 
 // 6. On-Curve Snapped Corners STICK Permanently & Locked Nodes Never Move!

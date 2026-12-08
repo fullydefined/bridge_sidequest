@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-08T14:38:33.001Z",
+  "generatedAt": "2026-12-08T14:53:59.396Z",
   "templates": [
     {
       "id": "Warren Truss Arch (default).json",
@@ -17,6 +17,12 @@
       "id": "Clean Perimeter Frame.json",
       "file": "Clean Perimeter Frame.json",
       "name": "Clean Perimeter Frame",
+      "isDefault": false
+    },
+    {
+      "id": "v10_optimized_N9mm_Z51.38mm.json",
+      "file": "v10_optimized_N9mm_Z51.38mm.json",
+      "name": "v10_optimized_N9mm_Z51.38mm",
       "isDefault": false
     }
   ]

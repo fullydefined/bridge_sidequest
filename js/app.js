@@ -41,6 +41,7 @@
         stepoverFactor: C.ASSIGNMENT_LIMITS.stepoverDefault,
         symmetry: true,
         handleMode: 'curve', // 'curve' | 'center' | 'virtual'
+        maxWrapDeg: 220,
         deadStopRadius: false,
         deadStopBox: false,
 
@@ -238,7 +239,7 @@
       const st = this.state;
       const dsPoly = G.buildDesignSpacePolygon(st.designSpace);
       const dsEdges = G.buildDesignSpaceEdges(dsPoly);
-      const path = G.computeFilletedPath(st.nodes, st.rMin, { clampForRender: true });
+      const path = G.computeFilletedPath(st.nodes, st.rMin, { clampForRender: true, maxWrapDeg: st.maxWrapDeg });
       const boxCheck = G.checkPathInsideDesignSpace(path, dsPoly, st.lw, 0.04);
       // During live drag (includeHeavy === false), skip heavy DCEL boolean union for silky 60+ FPS!
       const union = includeHeavy
@@ -694,7 +695,7 @@
         return null;
       }
       try {
-        this._femWorker = new Worker('js/femWorker.js?v=17');
+        this._femWorker = new Worker('js/femWorker.js?v=18');
         this._femWorker.onmessage = (e) => this._onFemWorkerMessage(e.data);
         this._femWorker.onerror = (err) => {
           console.warn('FEM Worker fallback:', err.message);
@@ -890,7 +891,7 @@
       } else {
         // file:// fallback: yield 1 frame so button state updates, then solve cleanly
         setTimeout(() => {
-          const path = G.computeFilletedPath(this.state.nodes, this.state.rMin, { clampForRender: true });
+          const path = G.computeFilletedPath(this.state.nodes, this.state.rMin, { clampForRender: true, maxWrapDeg: this.state.maxWrapDeg });
           const sym = this.state.symmetry ? K.analyzeSymmetry(this.state.nodes).isSymmetric : false;
           const res = FEM.solveBridgeFEM(path, {
             lw: this.state.lw,
@@ -1314,6 +1315,7 @@
       setChk('opt-fem-heatmap', st.showFemHeatmap !== false);
       setChk('opt-fem-autolayers', st.femAutoLayers !== false);
 
+      setVal('inp-max-wrap-deg', st.maxWrapDeg || 220);
       setVal('inp-freehand-res', st.freehandResolution);
       setVal('inp-freehand-res-side', st.freehandResolution);
       const fhLabel = document.getElementById('val-freehand-res');
@@ -1854,6 +1856,13 @@
         this.state.freehandEpsilonMm = Number((20.0 - (res - 1) * 1.98).toFixed(1));
         this._syncInputsFromState();
       };
+      on('inp-max-wrap-deg', 'change', (e) => {
+        this.state.maxWrapDeg = G.clamp(Math.round(parseFloat(e.target.value) || 220), 60, 355);
+        this.recomputeAll(true);
+        this._syncInputsFromState();
+        this._updateUI();
+        this.canvas.render();
+      });
       on('inp-freehand-res', 'input', (e) => setFreehandRes(e.target.value));
       on('inp-freehand-res-side', 'input', (e) => setFreehandRes(e.target.value));
     }

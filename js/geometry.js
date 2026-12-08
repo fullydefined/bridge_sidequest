@@ -439,7 +439,10 @@
     const primitives = [];
     let totalLength = 0;
     let minActualRadius = Infinity;
-    const maxWrapRad = (220 * Math.PI) / 180; // Allow U-turns past 180° up to 220°, prevent 270°+ flip-overs
+    const maxWrapDeg = (typeof options.maxWrapDeg === 'number' && options.maxWrapDeg >= 60 && options.maxWrapDeg <= 355)
+      ? options.maxWrapDeg
+      : 220;
+    const maxWrapRad = (maxWrapDeg * Math.PI) / 180; // User-configurable max corner bend/wrap limit (default 220°)
 
     for (let i = 0; i < n; i++) {
       const prevBt = bitangents[(i - 1 + n) % n];
@@ -475,7 +478,7 @@
         violations.push({
           type: 'excessive_wrap',
           index: i,
-          detail: `Corner ${i} wraps ${(absSweep * 180 / Math.PI).toFixed(0)}° (near self-loop)`,
+          detail: `Corner ${i} wraps ${(absSweep * 180 / Math.PI).toFixed(0)}° (limit ${maxWrapDeg}°)`,
         });
       }
 

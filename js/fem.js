@@ -639,7 +639,7 @@
     const clusters = detectWeldClusters(state.nodes, vars, rMin);
 
     const evaluateCandidate = (nodes, hGrid, strictAdj, continuousZ) => {
-      const path = G.computeFilletedPath(nodes, rMin, { clampForRender: false });
+      const path = G.computeFilletedPath(nodes, rMin, { clampForRender: false, maxWrapDeg: state.maxWrapDeg });
       if (!path.valid) return { ok: false };
       if (G.hasCenterlineSelfIntersection(path)) return { ok: false };
       const box = G.checkPathInsideDesignSpace(path, dsPoly, lw, 0.04);
@@ -832,7 +832,7 @@
        * Final high-res FEM evaluation (with full stress heatmap field!) of the best design found.
        */
       finalize(finalH) {
-        const path = G.computeFilletedPath(bestNodes, rMin, { clampForRender: false });
+        const path = G.computeFilletedPath(bestNodes, rMin, { clampForRender: false, maxWrapDeg: state.maxWrapDeg });
         const finalState = { ...state, nodes: K.cloneNodes(bestNodes) };
         if (autoLayers) {
           const optL = O.optimizeLayersForWeight(path, finalState, state.maxMassKg);

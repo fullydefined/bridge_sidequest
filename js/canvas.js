@@ -578,6 +578,7 @@
         stepoverFactor: st.stepoverFactor,
         symmetry: st.symmetry,
         handleMode: st.handleMode || 'curve',
+        maxWrapDeg: st.maxWrapDeg || 220,
         deadStopRadius: st.deadStopRadius,
         deadStopBox: st.deadStopBox,
         deadStopSelfCross: st.deadStopRadius || st.deadStopBox,
@@ -1502,7 +1503,7 @@
       const label = fb.reason === 'locked'
         ? 'LOCKED CORNER (PRESS L TO CYCLE)'
         : fb.reason === 'max_bend'
-        ? 'MAX BEND LIMIT (220°)'
+        ? `MAX BEND LIMIT (${this.app.state.maxWrapDeg || 220}°)`
         : fb.reason === 'min_radius'
         ? 'LIMIT: MIN RADIUS'
         : fb.reason === 'design_space'

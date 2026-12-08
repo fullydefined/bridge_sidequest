@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=17">
-  <link rel="stylesheet" href="css/styles.css?v=17">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=18">
+  <link rel="stylesheet" href="css/styles.css?v=18">
 </head>
 <body>
   <div class="app-shell">
@@ -493,6 +493,12 @@
               </div>
               <input id="inp-freehand-res-side" type="range" min="1" max="10" step="1" value="5">
             </div>
+            <div class="form-row">
+              <label title="Maximum allowed corner wrap/bend angle in degrees (default 220°; prevents flip-over loops while allowing U-turns past 180°)">
+                <span>Max Corner Bend Angle Limit (°)</span>
+                <input id="inp-max-wrap-deg" type="number" step="5" min="60" max="355" value="220">
+              </label>
+            </div>
             <div class="hint-text">Tip: Hold <kbd>Alt</kbd> while dragging to temporarily disable snapping. Press <kbd>L</kbd> to cycle corner lock.</div>
             <div class="check-grid">
               <label class="checkbox-row"><input id="opt-snap-box" type="checkbox" checked><span>Snap Rounded Corner to Box</span></label>
@@ -571,15 +577,15 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=17"></script>
-  <script src="js/geometry.js?v=17"></script>
-  <script src="js/constraints.js?v=17"></script>
-  <script src="js/booleanUnion.js?v=17"></script>
-  <script src="js/exporters.js?v=17"></script>
-  <script src="js/optimizer.js?v=17"></script>
-  <script src="js/fem.js?v=17"></script>
-  <script src="js/canvas.js?v=17"></script>
-  <script src="templates/manifest.js?v=17"></script>
-  <script src="js/app.js?v=17"></script>
+  <script src="js/constants.js?v=18"></script>
+  <script src="js/geometry.js?v=18"></script>
+  <script src="js/constraints.js?v=18"></script>
+  <script src="js/booleanUnion.js?v=18"></script>
+  <script src="js/exporters.js?v=18"></script>
+  <script src="js/optimizer.js?v=18"></script>
+  <script src="js/fem.js?v=18"></script>
+  <script src="js/canvas.js?v=18"></script>
+  <script src="templates/manifest.js?v=18"></script>
+  <script src="js/app.js?v=18"></script>
 </body>
 </html>
