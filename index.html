@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=16">
-  <link rel="stylesheet" href="css/styles.css?v=16">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=17">
+  <link rel="stylesheet" href="css/styles.css?v=17">
 </head>
 <body>
   <div class="app-shell">
@@ -64,14 +64,9 @@
       </div>
 
       <div class="toolbar-group">
-        <select id="select-template" class="select-compact" title="Load a starter bridge template">
+        <select id="select-template" class="select-compact" title="Load a bridge template from the templates/ folder">
           <option value="">Templates…</option>
-          <option value="warrenTruss">Warren Truss Arch</option>
-          <option value="trapezoidArch">Arch + V-Ribs</option>
-          <option value="outerFrame">Clean Perimeter Frame</option>
         </select>
-        <button id="btn-fit-rules" class="btn-accent" title="Snap current design to the nearest valid bridge (auto-adds nodes &amp; lines where needed; respects locked corners)">Fit to Rules</button>
-        <button id="btn-autosnap" class="btn-secondary" title="Snap outer rounded corners flush to design space walls">Snap Corners</button>
         <button id="btn-clear-all" class="btn-danger" title="Delete all nodes for a clean empty workspace (can Undo with Ctrl+Z)">Delete All</button>
       </div>
 
@@ -161,7 +156,7 @@
 
         <!-- Draw / Freehand Mode Banner -->
         <div id="draw-banner" class="floating-banner hidden">
-          <span id="draw-banner-text"><strong>Draw Loop (Loose):</strong> Click points freely; click green start point or press <kbd>Enter</kbd> to close. Use <em>Fit to Rules</em> anytime.</span>
+          <span id="draw-banner-text"><strong>Draw Loop:</strong> Click points freely; click green start point or press <kbd>Enter</kbd> to close.</span>
           <label id="freehand-res-wrap" class="banner-slider hidden" title="Higher resolution keeps more corners/detail from your freehand stroke">
             <span>Node Resolution</span>
             <input id="inp-freehand-res" type="range" min="1" max="10" step="1" value="5">
@@ -295,13 +290,12 @@
                   <option value="5492">5492 (Tensile)</option>
                 </select>
               </label>
-              <label title="Mesh grid size h (2.0 mm is COMSOL-calibrated; 1.5 mm is finest)">
-                <span>Mesh Size h</span>
-                <select id="inp-fem-mesh">
-                  <option value="2.5">2.5 mm (Fast)</option>
-                  <option value="2.0" selected>2.0 mm (COMSOL)</option>
-                  <option value="1.5">1.5 mm (Fine)</option>
-                </select>
+              <label title="Mesh element size h (0.75 mm ultra-fine .. 3.0 mm fast; smaller h = finer mesh, longer solve)">
+                <div class="label-between">
+                  <span>Mesh Size h</span>
+                  <span class="mono-accent" id="val-fem-mesh">2.00 mm</span>
+                </div>
+                <input id="inp-fem-mesh" type="range" min="0.75" max="3.0" step="0.25" value="2.0">
               </label>
             </div>
 
@@ -310,12 +304,12 @@
                 <span>Load F (kN)</span>
                 <input id="inp-fem-load" type="number" step="1" min="1" max="100" value="15">
               </label>
-              <label title="Exaggerate deformation visually on canvas (0× = undeformed)">
+              <label title="Exaggerate deformation visually on canvas (1× = true scale, 0× = undeformed)">
                 <div class="label-between">
                   <span>Deform</span>
-                  <span class="mono-accent" id="val-fem-deform">10×</span>
+                  <span class="mono-accent" id="val-fem-deform">1×</span>
                 </div>
-                <input id="inp-fem-deform" type="range" min="0" max="25" step="1" value="10">
+                <input id="inp-fem-deform" type="range" min="0" max="25" step="1" value="1">
               </label>
             </div>
 
@@ -341,13 +335,13 @@
             </div>
 
             <div class="form-row two-col">
-              <label>
-                <span>Cross-Section</span>
-                <select id="inp-xsec">
-                  <option value="rounded" selected>Rounded-End (TPAC)</option>
-                  <option value="rectangular">Rectangular</option>
-                </select>
-              </label>
+              <div>
+                <div class="field-label">A<sub>bead</sub> Cross-Section</div>
+                <div class="preset-row" id="xsec-pills" title="Toggle bead cross-section model (Rectangle = Lw×Lh; Pill = rounded stadium)">
+                  <button type="button" data-xsec="rectangular" class="active">Rectangle</button>
+                  <button type="button" data-xsec="rounded">Pill</button>
+                </div>
+              </div>
               <label>
                 <span>Ratio &amp; k (Fixed)</span>
                 <div class="readonly-pill" id="val-k-ratio">4:1 · k=0.80</div>
@@ -357,11 +351,11 @@
             <div class="form-row two-col">
               <label title="Determined by TPAC nozzle table (k=0.8 and fixed Lw/Lh ratio)">
                 <span>Line Width L<sub>w</sub> (Fixed)</span>
-                <div class="readonly-pill" id="val-lw-fixed">9.78 mm</div>
+                <div class="readonly-pill" id="val-lw-fixed">9.51 mm</div>
               </label>
               <label title="Determined by TPAC nozzle table (k=0.8 and fixed Lw/Lh ratio)">
                 <span>Layer Height L<sub>h</sub> (Fixed)</span>
-                <div class="readonly-pill" id="val-lh-fixed">2.44 mm</div>
+                <div class="readonly-pill" id="val-lh-fixed">2.38 mm</div>
               </label>
             </div>
 
@@ -577,14 +571,15 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=16"></script>
-  <script src="js/geometry.js?v=16"></script>
-  <script src="js/constraints.js?v=16"></script>
-  <script src="js/booleanUnion.js?v=16"></script>
-  <script src="js/exporters.js?v=16"></script>
-  <script src="js/optimizer.js?v=16"></script>
-  <script src="js/fem.js?v=16"></script>
-  <script src="js/canvas.js?v=16"></script>
-  <script src="js/app.js?v=16"></script>
+  <script src="js/constants.js?v=17"></script>
+  <script src="js/geometry.js?v=17"></script>
+  <script src="js/constraints.js?v=17"></script>
+  <script src="js/booleanUnion.js?v=17"></script>
+  <script src="js/exporters.js?v=17"></script>
+  <script src="js/optimizer.js?v=17"></script>
+  <script src="js/fem.js?v=17"></script>
+  <script src="js/canvas.js?v=17"></script>
+  <script src="templates/manifest.js?v=17"></script>
+  <script src="js/app.js?v=17"></script>
 </body>
 </html>

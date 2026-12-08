@@ -587,9 +587,51 @@ test('Built-in 2D Plane-Stress FEM (half vs full model parity) & locked-corner s
     designSpace: ds, h: 3.0, useHalfSymmetry: true, includeField: false,
   });
   assert.strictEqual(femMiss.ok, false, 'Bridge that pulls inward off the fixed 585 mm rollers must be rejected');
+
+  // E. Tight-bend FEM meshing (D < 2*rMin): clampForRender:true MUST still mesh solidly through the tight bend!
+  const tightNodes = [
+    { cx:  -24, cy: 150 - outR - 0.1, turn: 1 },
+    { cx: -308, cy: outR + 0.1,       turn: 1 },
+    { cx: -292, cy: outR + 0.1,       turn: 1 },
+    { cx: -280, cy: outR - 11.0,      turn: -1 }, // tight opposite-turn bend (D = 16.3 < 2*rMin = 19.6!)
+    { cx: -200, cy: -50 + outR + 0.5, turn: 1 },
+    { cx:  200, cy: -50 + outR + 0.5, turn: 1 },
+    { cx:  280, cy: outR - 11.0,      turn: -1 },
+    { cx:  292, cy: outR + 0.1,       turn: 1 },
+    { cx:  308, cy: outR + 0.1,       turn: 1 },
+    { cx:   24, cy: 150 - outR - 0.1, turn: 1 },
+  ];
+  const tightPath = G.computeFilletedPath(tightNodes, lw, { clampForRender: true });
+  const femTight = FEM.solveBridgeFEM(tightPath, {
+    lw, thicknessMm: 60, E: 4953, nu: 0.35, totalForceN: 15000,
+    designSpace: ds, h: 1.5, useHalfSymmetry: true, includeField: true,
+  });
+  assert.strictEqual(femTight.ok, true, 'Tight-bend bridge must mesh cleanly with clampForRender:true');
+  // Confirm elements exist directly inside the tight-bend zone around x=280, y=5..16
+  let tightElems = 0;
+  for (let i = 0; i < femTight.elemCx.length; i++) {
+    if (femTight.elemCx[i] > 272 && femTight.elemCx[i] < 288 && femTight.elemCy[i] > 2 && femTight.elemCy[i] < 20) {
+      tightElems++;
+    }
+  }
+  assert(tightElems >= 10, `Expected solid FEM elements inside tight bend, got ${tightElems}`);
 });
 
-// 16. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS
+// 16. Dynamic templates/ Folder Catalog & (default) Convention
+test('templates/ folder manifest matches JSON files and resolves (default) template cleanly', () => {
+  const rootDir = path.resolve(__dirname, '..');
+  const tplDir = path.join(rootDir, 'templates');
+  const manifest = JSON.parse(fs.readFileSync(path.join(tplDir, 'manifest.json'), 'utf8'));
+  const diskFiles = fs.readdirSync(tplDir).filter(f => f.endsWith('.json') && f !== 'manifest.json');
+  assert(diskFiles.length >= 1, 'templates/ folder contains starter JSON files');
+  assert.strictEqual(manifest.templates.length, diskFiles.length, 'manifest.json matches exact JSON files in templates/');
+  const defaults = manifest.templates.filter(t => t.isDefault);
+  assert.strictEqual(defaults.length, 1, 'Exactly one default template marked in manifest');
+  assert(/\(default\)/i.test(defaults[0].file), 'Default template matches filename containing (default)');
+  assert(fs.existsSync(path.join(tplDir, 'manifest.js')), 'file:// fallback templates/manifest.js exists');
+});
+
+// 17. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS
 test('DOM IDs, GitHub Pages relative assets, and right sidebar scroll CSS', () => {
   const rootDir = path.resolve(__dirname, '..');
   const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');

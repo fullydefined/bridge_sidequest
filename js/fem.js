@@ -120,6 +120,8 @@
           } else {
             const rx = x - it.cx, ry = y - it.cy;
             const d = Math.hypot(rx, ry);
+            // Tight bend where entire arc lies within halfW of (x, y)
+            if (d + it.r <= halfW) return true;
             const dr = d - it.r;
             if (dr * dr > halfW2) continue;
             const ang = Math.atan2(ry, rx);
@@ -134,6 +136,11 @@
             const ex1 = it.cx + it.r * Math.cos(a1) - x;
             const ey1 = it.cy + it.r * Math.sin(a1) - y;
             if (ex1 * ex1 + ey1 * ey1 <= halfW2) return true;
+            // Midpoint check for >180° tight U-turns
+            const aMid = it.a0 + it.sw * 0.5;
+            const exM = it.cx + it.r * Math.cos(aMid) - x;
+            const eyM = it.cy + it.r * Math.sin(aMid) - y;
+            if (exM * exM + eyM * eyM <= halfW2) return true;
           }
         }
         return false;
@@ -162,7 +169,7 @@
       return { ok: false, error: 'Bridge path must be a closed loop before simulating.' };
     }
 
-    const h = G.clamp(o.h || 2.0, 1.0, 5.0);
+    const h = G.clamp(o.h || 2.0, 0.5, 5.0);
     const lw = o.lw || 10.0;
     const E = o.E || C.MATERIAL_DEFAULT.flexuralModulusMPa; // 4953 MPa default (COMSOL-calibrated)
     const nu = o.nu !== undefined ? o.nu : 0.35;
@@ -386,7 +393,8 @@
       normF2 += f[i] * f[i];
     }
     const normF = Math.sqrt(normF2);
-    const maxIter = o.maxIter || (useHalf ? 3500 : 5000);
+    const defaultMaxIter = Math.max(useHalf ? 4000 : 6000, Math.round((useHalf ? 10000 : 14000) / Math.max(0.5, h)));
+    const maxIter = o.maxIter || defaultMaxIter;
     const tol = o.tol || 1e-6;
     let iters = 0;
 

@@ -20,7 +20,7 @@
     constructor() {
       const defaultNozzle = 6;
       const spec = C.getNozzleSpec(defaultNozzle);
-      const bead = C.computeBeadFromNozzle(defaultNozzle, spec.ratio, 0.8, 'rounded');
+      const bead = C.computeBeadFromNozzle(defaultNozzle, spec.ratio, 0.8, 'rectangular');
       const initLayers = Math.ceil(C.ASSIGNMENT_LIMITS.minWidthMm / bead.lh);
 
       this.state = {
@@ -31,7 +31,7 @@
         designSpace: { ...C.DEFAULT_DESIGN_SPACE },
 
         nozzleDiameter: defaultNozzle,
-        crossSectionType: 'rounded',
+        crossSectionType: 'rectangular',
         lw: Number(bead.lw.toFixed(2)),
         lh: Number(bead.lh.toFixed(2)),
         layerTimeSec: spec.layerTime,
@@ -65,7 +65,7 @@
         femModulusMPa: C.MATERIAL_DEFAULT.flexuralModulusMPa, // 4953 MPa (COMSOL-calibrated)
         femMeshMm: 2.0,
         femLoadKN: C.ASSIGNMENT_LIMITS.loadForceKN,
-        femDeformScale: 10,
+        femDeformScale: 1,
         femAutoLayers: true,
 
         densityKgM3: C.MATERIAL_DEFAULT.densityKgM3,
@@ -99,22 +99,139 @@
       this.history = [];
       this.historyIndex = -1;
       this._toastTimer = null;
+      this.templateCatalog = [];
 
       this.computed.designSpacePoly = G.buildDesignSpacePolygon(this.state.designSpace);
       this.computed.designSpaceEdges = G.buildDesignSpaceEdges(this.computed.designSpacePoly);
-      const rawTpl = C.TEMPLATES.warrenTruss.build(
-        this.state.designSpace, this.state.lw, this.state.rMin, this.state.stepoverFactor
-      );
-      this.state.nodes = G.polygonToCircleNodes(rawTpl, this.state.rMin);
 
-      this.recomputeAll(true);
-      this.commitHistory('Initial Warren Truss Arch');
+      // Load initial template catalog from templates/manifest.js (instant) and refresh from templates/manifest.json on HTTP
+      const preloaded = Array.isArray(window.BridgeCAD_TemplateCatalog) ? window.BridgeCAD_TemplateCatalog : [];
+      this.templateCatalog = preloaded;
+      const defEntry = preloaded.find(t => t.isDefault) || preloaded[0] || null;
+      if (defEntry && defEntry.data) {
+        this._applyLoadedProjectData(defEntry.data, { commit: false, fit: false, toast: false });
+        this.commitHistory(`Initial template: ${defEntry.name}`);
+      } else {
+        this.recomputeAll(true);
+        this.commitHistory('Empty workspace');
+      }
 
       const canvasEl = document.getElementById('cad-canvas');
       this.canvas = new BridgeCanvas(canvasEl, this);
       this._bindUI();
+      this._populateTemplateDropdown();
       this._syncInputsFromState();
       this._updateUI();
+      this._refreshTemplatesFromServer();
+    }
+
+    _populateTemplateDropdown() {
+      const sel = document.getElementById('select-template');
+      if (!sel) return;
+      sel.innerHTML = '';
+      const ph = document.createElement('option');
+      ph.value = '';
+      ph.textContent = this.templateCatalog.length > 0 ? 'Templates…' : 'Templates (empty)';
+      sel.appendChild(ph);
+      for (const entry of this.templateCatalog) {
+        const opt = document.createElement('option');
+        opt.value = entry.id || entry.file;
+        opt.textContent = entry.isDefault ? `★ ${entry.name} (default)` : entry.name;
+        sel.appendChild(opt);
+      }
+    }
+
+    async _refreshTemplatesFromServer() {
+      if (typeof fetch !== 'function' || (window.location && window.location.protocol === 'file:')) return;
+      try {
+        const resp = await fetch(`templates/manifest.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!resp.ok) return;
+        const manifest = await resp.json();
+        if (!manifest || !Array.isArray(manifest.templates)) return;
+
+        const prevDefaultId = (this.templateCatalog.find(t => t.isDefault) || {}).id;
+        // Preserve any embedded data by file name, but ONLY include files present in live manifest.json!
+        const embeddedByFile = new Map(this.templateCatalog.map(t => [t.file, t.data]));
+        this.templateCatalog = manifest.templates.map(t => ({
+          id: t.id || t.file,
+          file: t.file,
+          name: t.name,
+          isDefault: !!t.isDefault,
+          data: embeddedByFile.get(t.file) || null,
+        }));
+        this._populateTemplateDropdown();
+
+        // If the server manifest has a different (default) template and the user hasn't edited yet, load it!
+        const liveDef = this.templateCatalog.find(t => t.isDefault) || this.templateCatalog[0] || null;
+        if (liveDef && this.historyIndex <= 0 && (liveDef.id !== prevDefaultId || this.state.nodes.length === 0)) {
+          await this.loadTemplateEntry(liveDef, { silentToast: true, isStartup: true });
+        } else if (!liveDef && this.historyIndex <= 0 && this.state.nodes.length > 0) {
+          this.state.nodes = [];
+          this.recomputeAll(true);
+          this._updateUI();
+          if (this.canvas) this.canvas.render();
+        }
+      } catch (err) {
+        // Offline or file:// — keep preloaded catalog silently
+      }
+    }
+
+    _applyLoadedProjectData(parsed, opts) {
+      const o = opts || {};
+      const loaded = (parsed && parsed.state) ? parsed.state : parsed;
+      if (!loaded || !Array.isArray(loaded.nodes) || loaded.nodes.length < 3) {
+        throw new Error('Invalid bridge template / project file');
+      }
+      this.clearFemResult();
+      const preserveDeform = this.state.femDeformScale;
+      const preserveMesh = this.state.femMeshMm;
+      Object.assign(this.state, loaded);
+      this.state.designSpace = { ...C.DEFAULT_DESIGN_SPACE, ...(loaded.designSpace || {}) };
+      if (loaded.femDeformScale === undefined) this.state.femDeformScale = preserveDeform;
+      if (loaded.femMeshMm === undefined) this.state.femMeshMm = preserveMesh;
+      this.state.nodes = G.normalizeToCircleNodes(this.state.nodes, this.state.rMin);
+      this.state.selectedNode = null;
+      this.recomputeAll(true);
+      if (o.commit !== false) this.commitHistory(o.historyLabel || 'Load bridge template');
+      if (this.canvas) {
+        this._syncInputsFromState();
+        this._updateUI();
+        if (o.fit !== false) this.canvas.fitView();
+        else this.canvas.render();
+      }
+      if (o.toast) this.showToast(o.toast);
+    }
+
+    async loadTemplateEntry(entry, opts) {
+      if (!entry) return;
+      const o = opts || {};
+      let data = entry.data;
+      if ((!data || (window.location && window.location.protocol !== 'file:')) && typeof fetch === 'function' && entry.file) {
+        try {
+          const resp = await fetch(`templates/${encodeURIComponent(entry.file)}?t=${Date.now()}`, { cache: 'no-store' });
+          if (resp.ok) {
+            data = await resp.json();
+            entry.data = data;
+          }
+        } catch (err) {
+          // Fall back to embedded data if available
+        }
+      }
+      if (!data) {
+        this.showToast(`Could not load template "${entry.name}"`);
+        return;
+      }
+      this._applyLoadedProjectData(data, {
+        commit: !o.isStartup,
+        historyLabel: `Load template: ${entry.name}`,
+        fit: true,
+        toast: o.silentToast ? null : `Loaded template: ${entry.name}`,
+      });
+      if (o.isStartup) {
+        this.history = [];
+        this.historyIndex = -1;
+        this.commitHistory(`Initial template: ${entry.name}`);
+      }
     }
 
     recomputeAll(includeHeavy) {
@@ -577,7 +694,7 @@
         return null;
       }
       try {
-        this._femWorker = new Worker('js/femWorker.js?v=16');
+        this._femWorker = new Worker('js/femWorker.js?v=17');
         this._femWorker.onmessage = (e) => this._onFemWorkerMessage(e.data);
         this._femWorker.onerror = (err) => {
           console.warn('FEM Worker fallback:', err.message);
@@ -773,7 +890,7 @@
       } else {
         // file:// fallback: yield 1 frame so button state updates, then solve cleanly
         setTimeout(() => {
-          const path = G.computeFilletedPath(this.state.nodes, this.state.rMin, { clampForRender: false });
+          const path = G.computeFilletedPath(this.state.nodes, this.state.rMin, { clampForRender: true });
           const sym = this.state.symmetry ? K.analyzeSymmetry(this.state.nodes).isSymmetric : false;
           const res = FEM.solveBridgeFEM(path, {
             lw: this.state.lw,
@@ -806,7 +923,7 @@
       }
       const m = this.computed.metrics;
       if (!m || !m.checks.closedLoop || !m.checks.insideDesignSpace || !m.checks.minRadiusOk) {
-        this.showToast('Click "Fit to Rules" first so the starting bridge is valid before optimizing');
+        this.showToast('Ensure bridge is closed, inside the design space, and meets r_min before optimizing');
         return;
       }
 
@@ -1144,7 +1261,9 @@
       });
 
       setVal('inp-project-name', st.projectName || '');
-      setVal('inp-xsec', st.crossSectionType);
+      document.querySelectorAll('#xsec-pills button').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.xsec === (st.crossSectionType || 'rectangular'));
+      });
       const lwEl = document.getElementById('val-lw-fixed');
       const lhEl = document.getElementById('val-lh-fixed');
       if (lwEl) lwEl.textContent = `${st.lw.toFixed(2)} mm`;
@@ -1183,11 +1302,15 @@
       setChk('opt-show-centroid', st.showCentroid);
 
       setVal('inp-fem-modulus', String(st.femModulusMPa || 4953));
-      setVal('inp-fem-mesh', String(st.femMeshMm || 2.0));
+      const meshMm = Number(st.femMeshMm || 2.0);
+      setVal('inp-fem-mesh', meshMm);
+      const meshLbl = document.getElementById('val-fem-mesh');
+      if (meshLbl) meshLbl.textContent = `${meshMm.toFixed(2)} mm`;
       setVal('inp-fem-load', st.femLoadKN || 15);
-      setVal('inp-fem-deform', st.femDeformScale !== undefined ? st.femDeformScale : 10);
+      const defVal = st.femDeformScale !== undefined ? st.femDeformScale : 1;
+      setVal('inp-fem-deform', defVal);
       const defLbl = document.getElementById('val-fem-deform');
-      if (defLbl) defLbl.textContent = `${st.femDeformScale !== undefined ? st.femDeformScale : 10}×`;
+      if (defLbl) defLbl.textContent = `${defVal}×`;
       setChk('opt-fem-heatmap', st.showFemHeatmap !== false);
       setChk('opt-fem-autolayers', st.femAutoLayers !== false);
 
@@ -1343,36 +1466,20 @@
         this.state.deadStopRadius = next;
         this.state.deadStopBox = next;
         this._syncInputsFromState();
-        this.showToast(next ? 'Constrain Drag ON (blocks dragging past r_min & design space)' : 'Constrain Drag OFF (free drag — use Fit to Rules anytime)');
+        this.showToast(next ? 'Constrain Drag ON (blocks dragging past r_min & design space)' : 'Constrain Drag OFF (free drag)');
       });
 
       on('btn-undo', 'click', () => this.undo());
       on('btn-redo', 'click', () => this.redo());
       on('btn-fit', 'click', () => this.canvas.fitView());
-      on('btn-fit-rules', 'click', () => this.runFitToRequirements());
       on('btn-unlock-all', 'click', () => this.unlockAllNodes());
 
       on('select-template', 'change', (e) => {
         const key = e.target.value;
-        if (!key || !C.TEMPLATES[key]) return;
-        const pts = C.TEMPLATES[key].build(this.state.designSpace, this.state.lw, this.state.rMin, this.state.stepoverFactor);
-        this.replaceAllNodes(G.polygonToCircleNodes(pts, this.state.rMin), `Load ${C.TEMPLATES[key].name}`);
-        this.canvas.fitView();
+        if (!key) return;
+        const entry = this.templateCatalog.find(t => (t.id || t.file) === key);
         e.target.value = '';
-        this.showToast(`Loaded template: ${C.TEMPLATES[key].name}`);
-      });
-
-      on('btn-autosnap', 'click', () => {
-        const ctx = this.canvas._buildConstraintContext();
-        const res = K.autoSnapNodesToDesignSpace(this.state.nodes, ctx);
-        this.state.nodes = res.nodes;
-        this.recomputeAll(true);
-        this.commitHistory('Auto-snap corners flush to box');
-        this._updateUI();
-        this.canvas.render();
-        this.showToast(res.snappedCount > 0
-          ? `Snapped ${res.snappedCount} unlocked outer corner(s) flush to design space!`
-          : 'Outer corners are already flush with design space');
+        if (entry) this.loadTemplateEntry(entry);
       });
 
       on('btn-clear-all', 'click', () => {
@@ -1576,9 +1683,11 @@
       document.querySelectorAll('#nozzle-pills button').forEach(btn => {
         btn.addEventListener('click', () => this.applyNozzlePreset(Number(btn.dataset.nozzle), false));
       });
-      on('inp-xsec', 'change', (e) => {
-        this.state.crossSectionType = e.target.value;
-        this.applyNozzlePreset(this.state.nozzleDiameter, false);
+      document.querySelectorAll('#xsec-pills button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this.state.crossSectionType = btn.dataset.xsec;
+          this.applyNozzlePreset(this.state.nozzleDiameter, false);
+        });
       });
 
       document.querySelectorAll('#rmin-presets button').forEach(btn => {
@@ -1656,8 +1765,11 @@
         this.state.femModulusMPa = parseFloat(e.target.value) || 4953;
         if (this.computed.fem) { this.computed.femStale = true; this._updateFemUI(); this.canvas.render(); }
       });
-      on('inp-fem-mesh', 'change', (e) => {
-        this.state.femMeshMm = parseFloat(e.target.value) || 2.0;
+      on('inp-fem-mesh', 'input', (e) => {
+        const v = G.clamp(parseFloat(e.target.value) || 2.0, 0.5, 4.0);
+        this.state.femMeshMm = v;
+        const lbl = document.getElementById('val-fem-mesh');
+        if (lbl) lbl.textContent = `${v.toFixed(2)} mm`;
         if (this.computed.fem) { this.computed.femStale = true; this._updateFemUI(); this.canvas.render(); }
       });
       on('inp-fem-load', 'change', (e) => {

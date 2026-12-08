@@ -1,0 +1,23 @@
+{
+  "generatedAt": "2026-12-08T14:38:33.001Z",
+  "templates": [
+    {
+      "id": "Warren Truss Arch (default).json",
+      "file": "Warren Truss Arch (default).json",
+      "name": "Warren Truss Arch",
+      "isDefault": true
+    },
+    {
+      "id": "Arch + V-Ribs.json",
+      "file": "Arch + V-Ribs.json",
+      "name": "Arch + V-Ribs",
+      "isDefault": false
+    },
+    {
+      "id": "Clean Perimeter Frame.json",
+      "file": "Clean Perimeter Frame.json",
+      "name": "Clean Perimeter Frame",
+      "isDefault": false
+    }
+  ]
+}

@@ -405,10 +405,10 @@
       }
     }
 
-    // If invalid AND clampForRender is enabled, gracefully shrink conflicting radii for visual preview
+    // If invalid AND clampForRender is enabled, gracefully shrink conflicting radii for visual preview & FEM
     const clampForRender = options.clampForRender !== false;
     if (!valid && clampForRender) {
-      for (let pass = 0; pass < 3; pass++) {
+      for (let pass = 0; pass < 6; pass++) {
         for (let i = 0; i < n; i++) {
           const j = (i + 1) % n;
           const D = dist(centers[i], centers[j]);

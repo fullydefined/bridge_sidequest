@@ -5,12 +5,12 @@
 'use strict';
 
 importScripts(
-  './constants.js?v=16',
-  './geometry.js?v=16',
-  './constraints.js?v=16',
-  './booleanUnion.js?v=16',
-  './optimizer.js?v=16',
-  './fem.js?v=16'
+  './constants.js?v=17',
+  './geometry.js?v=17',
+  './constraints.js?v=17',
+  './booleanUnion.js?v=17',
+  './optimizer.js?v=17',
+  './fem.js?v=17'
 );
 
 const G = self.BridgeCAD.Geometry;
@@ -71,7 +71,8 @@ self.onmessage = function (e) {
     try {
       const st = msg.state;
       const o = msg.options || {};
-      const path = G.computeFilletedPath(st.nodes, st.rMin, { clampForRender: false });
+      // Use clampForRender: true so tight bends (where D < 2*rMin) still emit valid arcs/lines and mesh cleanly!
+      const path = G.computeFilletedPath(st.nodes, st.rMin, { clampForRender: true });
       const sym = st.symmetry ? K.analyzeSymmetry(st.nodes).isSymmetric : false;
       const res = FEM.solveBridgeFEM(path, {
         lw: st.lw,

@@ -1190,7 +1190,7 @@
       if (!fem || !fem.elemCx || !fem.elemVm) return;
       const st = this.app.state;
       const stale = !!this.app.computed.femStale;
-      const defScale = Number.isFinite(st.femDeformScale) ? st.femDeformScale : 10;
+      const defScale = Number.isFinite(st.femDeformScale) ? st.femDeformScale : 1;
       const maxScaleMpa = Math.max(20, Math.min(120, Math.ceil(Math.max(fem.maxVmBody * 1.15, 60) / 10) * 10));
       const n = fem.elemCx.length;
       const halfPx = (fem.h * this.scale) * 0.5 + 0.35;
