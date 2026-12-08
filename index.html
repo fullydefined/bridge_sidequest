@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=7">
-  <link rel="stylesheet" href="css/styles.css?v=7">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=8">
+  <link rel="stylesheet" href="css/styles.css?v=8">
 </head>
 <body>
   <div class="app-shell">
@@ -232,19 +232,19 @@
                 </select>
               </label>
               <label>
-                <span>Nozzle/Bead k (Fixed)</span>
-                <div class="readonly-pill" id="val-k-ratio">0.800 (Locked)</div>
+                <span>Ratio &amp; k (Fixed)</span>
+                <div class="readonly-pill" id="val-k-ratio">4:1 · k=0.80</div>
               </label>
             </div>
 
             <div class="form-row two-col">
-              <label>
-                <span>Line Width L<sub>w</sub> (mm)</span>
-                <input id="inp-lw" type="number" step="0.05" min="1" max="50">
+              <label title="Determined by TPAC nozzle table (k=0.8 and fixed Lw/Lh ratio)">
+                <span>Line Width L<sub>w</sub> (Fixed)</span>
+                <div class="readonly-pill" id="val-lw-fixed">9.78 mm</div>
               </label>
-              <label>
-                <span>Layer Height L<sub>h</sub> (mm)</span>
-                <input id="inp-lh" type="number" step="0.02" min="0.2" max="15">
+              <label title="Determined by TPAC nozzle table (k=0.8 and fixed Lw/Lh ratio)">
+                <span>Layer Height L<sub>h</sub> (Fixed)</span>
+                <div class="readonly-pill" id="val-lh-fixed">2.44 mm</div>
               </label>
             </div>
 
@@ -302,26 +302,19 @@
                 <input id="inp-max-mass" type="number" step="0.05" min="0.1" max="50">
               </label>
             </div>
-            <div class="form-row two-col">
+            <div class="form-row">
               <label>
-                <span>Layer Time (s)</span>
+                <span>Layer Time (s, per TPAC nozzle table)</span>
                 <input id="inp-layer-time" type="number" step="5" min="5" max="600">
-              </label>
-              <label>
-                <span>Optimize Basis</span>
-                <select id="inp-opt-basis">
-                  <option value="extruded" selected>Extruded Print Mass</option>
-                  <option value="solid">CAD Solid Mass</option>
-                </select>
               </label>
             </div>
 
             <div class="opt-actions">
-              <button id="btn-opt-layers" class="btn-accent" title="Maximize integer layer count (Z stiffness) within max weight while keeping standard nozzle">
+              <button id="btn-opt-layers" class="btn-accent" title="Maximize integer layer count (Z stiffness) within max weight for the current nozzle">
                 Maximize Layers (Z) for 2.0 kg
               </button>
-              <button id="btn-opt-lw" class="btn-secondary" title="Solve exact line width Lw to hit target mass at current Z height">
-                Optimize Line Width (L<sub>w</sub>) for 2.0 kg
+              <button id="btn-opt-nozzle" class="btn-secondary" title="Automatically pick the best allowed TPAC nozzle (2–12 mm) and max layers for your current bridge">
+                Auto-Pick Best Nozzle + Layers
               </button>
               <button id="btn-compare-nozzles" class="btn-secondary">
                 Compare All 5 Nozzles (2–12 mm)
@@ -455,13 +448,13 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=7"></script>
-  <script src="js/geometry.js?v=7"></script>
-  <script src="js/constraints.js?v=7"></script>
-  <script src="js/booleanUnion.js?v=7"></script>
-  <script src="js/exporters.js?v=7"></script>
-  <script src="js/optimizer.js?v=7"></script>
-  <script src="js/canvas.js?v=7"></script>
-  <script src="js/app.js?v=7"></script>
+  <script src="js/constants.js?v=8"></script>
+  <script src="js/geometry.js?v=8"></script>
+  <script src="js/constraints.js?v=8"></script>
+  <script src="js/booleanUnion.js?v=8"></script>
+  <script src="js/exporters.js?v=8"></script>
+  <script src="js/optimizer.js?v=8"></script>
+  <script src="js/canvas.js?v=8"></script>
+  <script src="js/app.js?v=8"></script>
 </body>
 </html>

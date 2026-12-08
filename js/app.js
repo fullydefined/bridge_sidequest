@@ -520,31 +520,18 @@
         : `<strong>Warning:</strong> Max layers within ${this.state.maxMassKg} kg is <b>${opt.numLayers}</b> (Z = ${opt.zHeightMm.toFixed(1)} mm &lt; 50 mm min). Shorten path length or choose a smaller nozzle!`;
     }
 
-    runOptimizeLineWidth() {
-      const basis = document.getElementById('inp-opt-basis').value;
-      const res = O.optimizeLineWidthForWeight(
-        this.state.nodes,
-        this.computed.designSpacePoly,
-        this.state,
-        { targetMassKg: this.state.maxMassKg * 0.995, massBasis: basis }
-      );
-      this.state.lw = Number(res.lw.toFixed(2));
-      this.state.lh = Number(res.lh.toFixed(2));
-      this.state.numLayers = res.numLayers;
-      this.state.exportThicknessMm = Number((res.numLayers * this.state.lh).toFixed(2));
-      this.state.rMin = Number((this.state.lw * this.state.rMinMultiplier).toFixed(2));
-      this.recomputeAll(true);
-      this.commitHistory('Optimize Lw/Lh at fixed k=0.8');
-      this._syncInputsFromState();
-      this._updateUI();
-      this.canvas.render();
+    runOptimizeNozzle() {
+      const res = O.optimizeNozzleAndLayers(this.state.nodes, this.computed.designSpacePoly, this.state);
+      const b = res.best;
+      if (!b) return;
+      this.applyNozzlePreset(b.diameter, true);
 
       const box = document.getElementById('opt-result');
       box.classList.remove('hidden');
-      box.innerHTML = `<strong>Optimized at k = 0.800 (Ø${res.nozzleDiameter} mm):</strong> L<sub>w</sub> = <b>${res.lw.toFixed(2)} mm</b>, L<sub>h</sub> = <b>${res.lh.toFixed(2)} mm</b> (${res.aspectRatio.toFixed(1)}:1)<br>` +
-        `${res.numLayers} layers → Z = <b>${res.zHeightMm.toFixed(1)} mm</b>, Mass = <b>${res.massKg.toFixed(3)} kg</b>.` +
-        (res.hitBound ? `<br><span style="color:#fbbf24">Reached printable Lw/Lh limit for Ø${res.nozzleDiameter} mm — try Compare All 5 Nozzles or Maximize Layers.</span>` : '') +
-        (res.fitsConstraints ? '' : `<br><span style="color:#fbbf24">Note: Thicker bead hits box/radius limit — click "Fit to Rules" or adjust corners.</span>`);
+      box.innerHTML = res.foundValid
+        ? `<strong>Best Valid Nozzle:</strong> <b>Ø${b.diameter} mm</b> (${b.ratio}:1, k=0.80)<br>` +
+          `L<sub>w</sub> = <b>${b.lw.toFixed(2)} mm</b>, L<sub>h</sub> = <b>${b.lh.toFixed(2)} mm</b> · <b>${b.maxLayers} layers</b> → Z = <b>${b.zHeightMm.toFixed(1)} mm</b>, Mass = <b>${b.massKg.toFixed(3)} kg</b>, RPM = <b>${b.rpmPct.toFixed(1)}%</b>.`
+        : `<strong>Closest Nozzle:</strong> <b>Ø${b.diameter} mm</b> (Z = ${b.zHeightMm.toFixed(1)} mm, RPM = ${b.rpmPct.toFixed(1)}%). Adjust path length or corners to meet all limits.`;
     }
 
     openNozzleComparisonModal() {
@@ -665,8 +652,10 @@
       });
 
       setVal('inp-xsec', st.crossSectionType);
-      setVal('inp-lw', st.lw.toFixed(2));
-      setVal('inp-lh', st.lh.toFixed(2));
+      const lwEl = document.getElementById('val-lw-fixed');
+      const lhEl = document.getElementById('val-lh-fixed');
+      if (lwEl) lwEl.textContent = `${st.lw.toFixed(2)} mm`;
+      if (lhEl) lhEl.textContent = `${st.lh.toFixed(2)} mm`;
       setVal('inp-rmin', st.rMin.toFixed(2));
       setVal('inp-so-slider', st.stepoverFactor.toFixed(2));
       setVal('inp-layers', st.numLayers);
@@ -780,8 +769,9 @@
       minREl.textContent = `${m.minActualRadiusMm.toFixed(1)} mm`;
       minREl.className = `stat-v ${m.checks.minRadiusOk ? 'good' : 'bad'}`;
 
+      const spec = C.getNozzleSpec(st.nozzleDiameter);
       const kEl = document.getElementById('val-k-ratio');
-      kEl.textContent = `${m.kRatio.toFixed(3)} (Fixed)`;
+      kEl.textContent = `${spec.ratio}:1 · k=${m.kRatio.toFixed(2)}`;
       kEl.classList.remove('warn');
 
       const rMult = st.rMin / Math.max(0.1, st.lw);
@@ -1012,34 +1002,6 @@
         this.state.crossSectionType = e.target.value;
         this.applyNozzlePreset(this.state.nozzleDiameter, false);
       });
-      on('inp-lw', 'change', (e) => {
-        const raw = G.clamp(parseFloat(e.target.value) || 6, 1, 50);
-        // Keep k = A_bead / A_nozzle strictly locked at 0.800 by solving coupled Lh!
-        const solved = C.solveLhFromLwFixedK(this.state.nozzleDiameter, raw, this.state.crossSectionType);
-        this.state.lw = Number(solved.lw.toFixed(2));
-        this.state.lh = Number(solved.lh.toFixed(2));
-        this.state.exportThicknessMm = Number((this.state.numLayers * this.state.lh).toFixed(2));
-        this.state.rMin = Number((this.state.lw * this.state.rMinMultiplier).toFixed(2));
-        this.recomputeAll(true);
-        this.commitHistory('Change line width (k=0.8 locked)');
-        this._syncInputsFromState();
-        this._updateUI();
-        this.canvas.render();
-      });
-      on('inp-lh', 'change', (e) => {
-        const raw = G.clamp(parseFloat(e.target.value) || 2, 0.2, 20);
-        // Keep k = A_bead / A_nozzle strictly locked at 0.800 by solving coupled Lw!
-        const solved = C.solveLwFromLhFixedK(this.state.nozzleDiameter, raw, this.state.crossSectionType);
-        this.state.lw = Number(solved.lw.toFixed(2));
-        this.state.lh = Number(solved.lh.toFixed(2));
-        this.state.exportThicknessMm = Number((this.state.numLayers * this.state.lh).toFixed(2));
-        this.state.rMin = Number((this.state.lw * this.state.rMinMultiplier).toFixed(2));
-        this.recomputeAll(true);
-        this.commitHistory('Change layer height (k=0.8 locked)');
-        this._syncInputsFromState();
-        this._updateUI();
-        this.canvas.render();
-      });
 
       document.querySelectorAll('#rmin-presets button').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -1110,7 +1072,7 @@
       });
 
       on('btn-opt-layers', 'click', () => this.runOptimizeLayers());
-      on('btn-opt-lw', 'click', () => this.runOptimizeLineWidth());
+      on('btn-opt-nozzle', 'click', () => this.runOptimizeNozzle());
       on('btn-compare-nozzles', 'click', () => this.openNozzleComparisonModal());
       on('btn-close-nozzle-modal', 'click', () => document.getElementById('modal-nozzles').classList.add('hidden'));
       on('modal-nozzles', 'click', (e) => { if (e.target.id === 'modal-nozzles') e.target.classList.add('hidden'); });

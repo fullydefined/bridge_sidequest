@@ -97,101 +97,26 @@
   }
 
   /**
-   * Optimize Line Width (Lw) & coupled Layer Height (Lh) with k = A_bead / A_nozzle FIXED AT 0.800!
-   *
-   * Physics at fixed k = 0.8 for a given nozzle D:
-   *   A_bead = 0.8 * A_nozzle (constant!)
-   *   Z_target = max(50 mm, current Z)
-   *   Increasing Lw -> decreases Lh -> increases N_layers = ceil(Z_target / Lh) -> increases Mass!
-   *   Decreasing Lw -> increases Lh -> decreases N_layers -> decreases Mass!
-   *
-   * Searches Lw strictly within the physically printable fixed-k domain for nozzle D,
-   * keeping k = 0.800 exact and Z >= 50 mm!
+   * Automatically pick the best allowed TPAC nozzle (2, 4, 6, 9, 12 mm) and optimal integer
+   * layer count for the current bridge path, strictly obeying:
+   * - Fixed k = 0.800 AND fixed TPAC table bead ratio Lw/Lh per nozzle
+   * - Mass <= maxMassKg, Z >= 50 mm, RPM <= 60%, and path valid inside design space!
+   * Among all fully valid nozzles, selects the one closest to target mass (maximizing structural volume).
    */
-  function optimizeLineWidthForWeight(nodes, designSpacePoly, state, opts) {
-    const options = opts || {};
-    const targetMassKg = options.targetMassKg || state.maxMassKg * 0.995;
-    const massBasis = options.massBasis || 'extruded'; // 'extruded' or 'solid'
-    const rhoKgMm3 = state.densityKgM3 * 1e-9;
-    const rMinMult = state.rMinMultiplier || 1.0;
-    const nozzleD = state.nozzleDiameter;
-    const aBead = C.targetBeadAreaFixedK(nozzleD);
-    const targetZ = Math.max(C.ASSIGNMENT_LIMITS.minWidthMm, options.targetZMm || state.exportThicknessMm || 50.0);
-
-    // Physical Lw bounds for fixed k=0.8 (aspect ratio Lw/Lh from ~1.5:1 up to ~10:1)
-    const minCircD = Math.sqrt((4 * aBead) / Math.PI);
-    const loLw = Math.max(minCircD * 1.15, 1.5);
-    const hiLw = Math.max(loLw + 1.0, nozzleD * 4.5);
-
-    const evalForLw = (lwTest) => {
-      const solved = C.solveLhFromLwFixedK(nozzleD, lwTest, state.crossSectionType);
-      const lw = solved.lw;
-      const lh = solved.lh;
-      const numLayers = Math.max(1, Math.round(targetZ / Math.max(0.1, lh)));
-      const zHeightMm = numLayers * lh;
-      const rMin = lw * rMinMult;
-      const path = G.computeFilletedPath(nodes, rMin, { clampForRender: true });
-
-      let massKg;
-      if (massBasis === 'solid') {
-        const union = BU.computeSolidUnion(path, lw, { maxArcDeg: 10 });
-        massKg = union.totalAreaMm2 * zHeightMm * rhoKgMm3;
-      } else {
-        massKg = path.totalLength * aBead * numLayers * rhoKgMm3;
-      }
-
-      const boxCheck = G.checkPathInsideDesignSpace(path, designSpacePoly, lw, 0.05);
-      return {
-        lw, lh, numLayers, zHeightMm, rMin, massKg,
-        aspectRatio: lw / Math.max(0.05, lh),
-        pathValid: path.valid,
-        insideBox: boxCheck.inside,
-        pathLengthMm: path.totalLength,
-        aBead,
-        kRatio: aBead / (Math.PI * (nozzleD / 2) * (nozzleD / 2)),
-      };
-    };
-
-    // Binary search Lw in [loLw, hiLw] (mass increases monotonically with Lw because Lh drops -> more layers for targetZ!)
-    let lo = loLw, hi = hiLw;
-    let best = evalForLw(state.lw);
-    let bestErr = Math.abs(best.massKg - targetMassKg);
-
-    for (let iter = 0; iter < 26; iter++) {
-      const mid = (lo + hi) * 0.5;
-      const res = evalForLw(mid);
-      const err = Math.abs(res.massKg - targetMassKg);
-      if (err < bestErr) { best = res; bestErr = err; }
-      if (res.massKg < targetMassKg) lo = mid;
-      else hi = mid;
+  function optimizeNozzleAndLayers(nodes, designSpacePoly, state) {
+    const rows = compareNozzles(nodes, designSpacePoly, state);
+    const validRows = rows.filter(r => r.overallOk);
+    if (validRows.length > 0) {
+      // Maximize structural stiffness proxy: largest bead width & mass closest to maxMassKg
+      validRows.sort((a, b) => (b.massKg * b.lw) - (a.massKg * a.lw));
+      return { best: validRows[0], all: rows, foundValid: true };
     }
-
-    // Also check exact integer-layer candidates around best.numLayers so mass <= targetMassKg cleanly!
-    const candidates = [best];
-    for (let dn = -2; dn <= 2; dn++) {
-      const nTry = Math.max(1, best.numLayers + dn);
-      const lhTry = targetZ / nTry;
-      const solved = C.solveLwFromLhFixedK(nozzleD, lhTry, state.crossSectionType);
-      if (solved.lw >= loLw && solved.lw <= hiLw) {
-        const res = evalForLw(solved.lw);
-        candidates.push(res);
-      }
-    }
-    // Prefer closest feasible candidate with mass <= maxMassKg and Z >= 50 mm
-    const validUnder = candidates.filter(c => c.massKg <= state.maxMassKg + 1e-4 && c.zHeightMm >= C.ASSIGNMENT_LIMITS.minWidthMm - 0.1);
-    if (validUnder.length > 0) {
-      validUnder.sort((a, b) => Math.abs(a.massKg - targetMassKg) - Math.abs(b.massKg - targetMassKg));
-      best = validUnder[0];
-    }
-
-    const hitBound = (Math.abs(best.lw - loLw) < 0.05 || Math.abs(best.lw - hiLw) < 0.05);
-    return {
-      ...best,
-      targetMassKg,
-      nozzleDiameter: nozzleD,
-      hitBound,
-      fitsConstraints: best.pathValid && best.insideBox,
-    };
+    // Fallback: pick nozzle with fewest violations (preferring Z >= 50mm & geomOk)
+    const ranked = rows.slice().sort((a, b) => {
+      const score = (r) => (r.geomOk ? 4 : 0) + (r.widthOk ? 2 : 0) + (r.rpmOk ? 1 : 0);
+      return score(b) - score(a);
+    });
+    return { best: ranked[0], all: rows, foundValid: false };
   }
 
   /**
@@ -270,7 +195,7 @@
 
   const exportsObj = {
     computeMetrics,
-    optimizeLineWidthForWeight,
+    optimizeNozzleAndLayers,
     optimizeLayersForWeight,
     compareNozzles,
   };
