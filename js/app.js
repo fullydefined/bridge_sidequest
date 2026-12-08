@@ -25,6 +25,7 @@
       this.state = {
         tool: 'select', // 'select' | 'add' | 'draw' | 'freehand' | 'pan'
         selectedNode: null,
+        projectName: '',
 
         designSpace: { ...C.DEFAULT_DESIGN_SPACE },
 
@@ -640,6 +641,18 @@
       }
     }
 
+    getExportStamp() {
+      const st = this.state;
+      const m = this.computed.metrics || {};
+      const rawName = (st.projectName || '').trim();
+      const safePrefix = rawName
+        .replace(/\s+/g, '_')
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
+        .replace(/^_+|_+$/g, '') || 'bridge';
+      const zVal = Number.isFinite(m.actualZHeightMm) ? m.actualZHeightMm : (st.numLayers * st.lh);
+      return `${safePrefix}_N${st.nozzleDiameter}mm_Z${zVal.toFixed(2)}mm`;
+    }
+
     exportZipBundle() {
       const selected = this.getSelectedZipItems();
       if (selected.length === 0) {
@@ -654,7 +667,7 @@
 
       const st = this.state;
       const m = this.computed.metrics;
-      const stamp = `bridge_N${st.nozzleDiameter}mm_Z${Math.round(m.actualZHeightMm)}mm`;
+      const stamp = this.getExportStamp();
       const entries = [];
 
       try {
@@ -696,7 +709,7 @@
         }
         if (selected.includes('sldmat')) {
           entries.push({
-            name: 'Transmare_rPP_30GF.sldmat',
+            name: `${stamp}_Transmare_rPP_30GF.sldmat`,
             data: E.exportSLDMAT(st),
           });
         }
@@ -736,11 +749,11 @@
       }
       const st = this.state;
       const m = this.computed.metrics;
-      const stamp = `bridge_N${st.nozzleDiameter}mm_Z${Math.round(m.actualZHeightMm)}mm`;
+      const stamp = this.getExportStamp();
       try {
         if (kind === 'sldmat') {
           const sldmat = E.exportSLDMAT(st);
-          this._downloadText('Transmare_rPP_30GF.sldmat', sldmat, 'application/xml');
+          this._downloadText(`${stamp}_Transmare_rPP_30GF.sldmat`, sldmat, 'application/xml');
           this.showToast('Exported SolidWorks Material Library (.sldmat) — add via File Locations → Material Databases');
           return;
         }
@@ -748,7 +761,7 @@
           const stepText = E.exportSTEP(this.computed.path, st.lw, m.actualZHeightMm, { name: stamp, maxArcDeg: 8.0 });
           const check = E.verifyStepManifold(stepText);
           this.showToast(check.ok
-            ? `Exported watertight 3D STEP (${check.faceCount} faces, Z=${m.actualZHeightMm.toFixed(1)} mm)`
+            ? `Exported watertight 3D STEP (${check.faceCount} faces, Z=${m.actualZHeightMm.toFixed(2)} mm)`
             : `STEP check warning: ${check.error}`);
           this._downloadText(`${stamp}.step`, stepText, 'application/step');
         } else if (kind === 'dxf-centerline') {
@@ -814,6 +827,7 @@
         btn.classList.toggle('active', Number(btn.dataset.nozzle) === st.nozzleDiameter);
       });
 
+      setVal('inp-project-name', st.projectName || '');
       setVal('inp-xsec', st.crossSectionType);
       const lwEl = document.getElementById('val-lw-fixed');
       const lhEl = document.getElementById('val-lh-fixed');
@@ -1049,6 +1063,9 @@
         this.showToast('Cleared workspace (use Freehand, Draw, Templates, or Ctrl+Z to undo)');
       });
 
+      on('inp-project-name', 'input', (e) => {
+        this.state.projectName = e.target.value;
+      });
       on('btn-export-zip', 'click', () => this.exportZipBundle());
 
       const exportMenu = document.getElementById('export-menu');

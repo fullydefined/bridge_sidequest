@@ -219,6 +219,21 @@ button, select, input {
   cursor: pointer;
 }
 
+.input-project-name {
+  height: 32px;
+  width: 132px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.12s;
+}
+.input-project-name::placeholder { color: var(--text-muted); }
+.input-project-name:focus { border-color: var(--accent); }
+
 /* DROPDOWN */
 .dropdown { position: relative; }
 .dropdown-menu {

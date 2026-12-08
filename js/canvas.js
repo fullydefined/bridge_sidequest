@@ -152,7 +152,10 @@
         offCtx.font = '700 18px Inter, system-ui, sans-serif';
         offCtx.textAlign = 'left';
         offCtx.textBaseline = 'middle';
-        offCtx.fillText('TPAC bridge sidequest', 24, h - footerH * 0.5 - 8);
+        const titleStr = (st.projectName && st.projectName.trim())
+          ? `TPAC bridge sidequest — ${st.projectName.trim()}`
+          : 'TPAC bridge sidequest';
+        offCtx.fillText(titleStr, 24, h - footerH * 0.5 - 8);
 
         offCtx.fillStyle = '#94a3b8';
         offCtx.font = '12px "JetBrains Mono", Consolas, monospace';
@@ -160,7 +163,7 @@
         offCtx.fillText(`2.5D LFAM r-PP 30GF · ${ts}`, 24, h - footerH * 0.5 + 12);
 
         const massStr = Number.isFinite(m.massKg) ? `${m.massKg.toFixed(3)} / ${st.maxMassKg.toFixed(1)} kg` : '—';
-        const zStr = Number.isFinite(m.actualZHeightMm) ? `${m.actualZHeightMm.toFixed(1)} mm (${st.numLayers} layers)` : '—';
+        const zStr = Number.isFinite(m.actualZHeightMm) ? `${m.actualZHeightMm.toFixed(2)} mm (${st.numLayers} layers)` : '—';
         const lenStr = Number.isFinite(m.pathLengthMm) ? `${m.pathLengthMm.toFixed(0)} mm` : '—';
         const rpmStr = Number.isFinite(m.rpmPct) ? `${m.rpmPct.toFixed(1)}% RPM` : '—';
         const specLine = `Nozzle Ø${st.nozzleDiameter} mm · Lw ${st.lw.toFixed(2)} / Lh ${st.lh.toFixed(2)} mm · Z ${zStr} · Path ${lenStr} · Mass ${massStr} · ${rpmStr}`;
