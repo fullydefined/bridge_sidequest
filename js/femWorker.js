@@ -5,12 +5,12 @@
 'use strict';
 
 importScripts(
-  './constants.js?v=15',
-  './geometry.js?v=15',
-  './constraints.js?v=15',
-  './booleanUnion.js?v=15',
-  './optimizer.js?v=15',
-  './fem.js?v=15'
+  './constants.js?v=16',
+  './geometry.js?v=16',
+  './constraints.js?v=16',
+  './booleanUnion.js?v=16',
+  './optimizer.js?v=16',
+  './fem.js?v=16'
 );
 
 const G = self.BridgeCAD.Geometry;

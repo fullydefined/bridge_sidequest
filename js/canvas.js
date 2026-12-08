@@ -927,7 +927,10 @@
       ctx.textAlign = 'left';
       ctx.fillText(`F = 15 kN (Ø${loadD} mm)`, rollerCenter.x + 10, arrowTopY + 14);
 
-      const supOffset = ds.hasTrapezoid ? (hw - ds.shelfWidth * 0.5) : (hw - 35);
+      const supSpan = (typeof ds.supportSpanMm === 'number' && ds.supportSpanMm > 20)
+        ? ds.supportSpanMm
+        : C.DEFAULT_DESIGN_SPACE.supportSpanMm;
+      const supOffset = supSpan * 0.5;
       for (const sx of [-supOffset, supOffset]) {
         const sc = this.worldToScreen(sx, -loadR);
         ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
@@ -935,10 +938,35 @@
         ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(sc.x, sc.y, rPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
+        // Center crosshair + top contact tick at y = 0
+        ctx.beginPath();
+        ctx.moveTo(sc.x - 3.5, sc.y); ctx.lineTo(sc.x + 3.5, sc.y);
+        ctx.moveTo(sc.x, sc.y - 3.5); ctx.lineTo(sc.x, sc.y + 3.5);
+        ctx.stroke();
+
         const ty = sc.y + rPx;
         ctx.beginPath();
         ctx.moveTo(sc.x, ty); ctx.lineTo(sc.x - 9, ty + 13); ctx.lineTo(sc.x + 9, ty + 13);
         ctx.closePath(); ctx.stroke();
+      }
+
+      if (this.app.state.showDimensions) {
+        const sL = this.worldToScreen(-supOffset, -loadR);
+        const sR = this.worldToScreen(supOffset, -loadR);
+        const dimY = Math.max(sL.y + rPx + 24, this.worldToScreen(0, ds.hasTrapezoid ? -ds.bottomDepth : 0).y + 30);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(sL.x, sL.y + rPx + 14); ctx.lineTo(sL.x, dimY + 4);
+        ctx.moveTo(sR.x, sR.y + rPx + 14); ctx.lineTo(sR.x, dimY + 4);
+        ctx.moveTo(sL.x, dimY); ctx.lineTo(sR.x, dimY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`Support Span: ${supSpan.toFixed(0)} mm (±${supOffset.toFixed(1)})`, (sL.x + sR.x) * 0.5, dimY + 13);
       }
       ctx.restore();
     }

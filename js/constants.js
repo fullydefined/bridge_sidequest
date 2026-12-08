@@ -181,6 +181,7 @@
   const DEFAULT_DESIGN_SPACE = {
     width: 685.0,          // Total top width (mm)
     topHeight: 150.0,      // Upper rectangle height above y=0 support line (mm)
+    supportSpanMm: 585.0,  // Fixed center-to-center distance between 3-point bend support rollers (mm)
     hasTrapezoid: true,    // Lower trapezoid belly between supports
     shelfWidth: 75.0,      // Left & right support shelf width at y=0 (mm)
     slopeRun: 50.0,        // Horizontal inset of the trapezoid slope (mm)

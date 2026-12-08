@@ -520,11 +520,11 @@ test('Built-in 2D Plane-Stress FEM (half vs full model parity) & locked-corner s
   const bead = C.computeBeadFromNozzle(6, spec.ratio, 0.8, 'rounded');
   const lw = Number(bead.lw.toFixed(2)), lh = Number(bead.lh.toFixed(2));
   const outR = 1.5 * lw;
-  // Clean symmetric tied-arch triangle resting on y=0 shelves with top pad at y=150
+  // Clean symmetric tied-arch triangle resting squarely on the 585 mm support rollers (±292.5 mm, y=0)
   const cNodes = [
     { cx:  -24, cy: 150 - outR - 0.1, turn: 1 },
-    { cx: -292, cy: outR + 0.1,       turn: 1 },
-    { cx:  292, cy: outR + 0.1,       turn: 1 },
+    { cx: -308, cy: outR + 0.1,       turn: 1 },
+    { cx:  308, cy: outR + 0.1,       turn: 1 },
     { cx:   24, cy: 150 - outR - 0.1, turn: 1 },
   ];
   const path = G.computeFilletedPath(cNodes, lw, { clampForRender: false });
@@ -574,6 +574,19 @@ test('Built-in 2D Plane-Stress FEM (half vs full model parity) & locked-corner s
   assert(fin.fem.topCenterDisp <= femHalf.topCenterDisp + 0.1, 'Optimizer never worsens deflection');
   approx(fin.nodes[0].cx, origCx0, 1e-9, 'Locked corner X stayed fixed during optimization');
   approx(fin.nodes[0].cy, origCy0, 1e-9, 'Locked corner Y stayed fixed during optimization');
+
+  // D. Fixed 585 mm support span enforcement: a narrower bridge missing the ±292.5 mm rollers MUST fail FEM
+  const tooNarrow = [
+    { cx:  -24, cy: 150 - outR - 0.1, turn: 1 },
+    { cx: -270, cy: outR + 0.1,       turn: 1 },
+    { cx:  270, cy: outR + 0.1,       turn: 1 },
+    { cx:   24, cy: 150 - outR - 0.1, turn: 1 },
+  ];
+  const femMiss = FEM.solveBridgeFEM(G.computeFilletedPath(tooNarrow, lw, { clampForRender: false }), {
+    lw, thicknessMm: 60, E: 4953, nu: 0.35, totalForceN: 15000,
+    designSpace: ds, h: 3.0, useHalfSymmetry: true, includeField: false,
+  });
+  assert.strictEqual(femMiss.ok, false, 'Bridge that pulls inward off the fixed 585 mm rollers must be rejected');
 });
 
 // 16. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS

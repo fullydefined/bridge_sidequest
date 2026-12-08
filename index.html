@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
-  <link rel="stylesheet" href="css/styles.css?v=15">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=16">
+  <link rel="stylesheet" href="css/styles.css?v=16">
 </head>
 <body>
   <div class="app-shell">
@@ -452,6 +452,12 @@
                 <input id="ds-top-height" type="number" step="1" min="20" max="1000">
               </label>
             </div>
+            <div class="form-row">
+              <label title="Fixed center-to-center distance between the two Ø30 mm 3-point bend support rollers (used by canvas rig &amp; 2D FEM)">
+                <span>3-Point Bend Support Span (mm)</span>
+                <input id="ds-support-span" type="number" step="1" min="50" max="2000" value="585">
+              </label>
+            </div>
             <label class="checkbox-row">
               <input id="ds-has-trapezoid" type="checkbox" checked>
               <span>Include Lower Trapezoid Belly</span>
@@ -571,14 +577,14 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=15"></script>
-  <script src="js/geometry.js?v=15"></script>
-  <script src="js/constraints.js?v=15"></script>
-  <script src="js/booleanUnion.js?v=15"></script>
-  <script src="js/exporters.js?v=15"></script>
-  <script src="js/optimizer.js?v=15"></script>
-  <script src="js/fem.js?v=15"></script>
-  <script src="js/canvas.js?v=15"></script>
-  <script src="js/app.js?v=15"></script>
+  <script src="js/constants.js?v=16"></script>
+  <script src="js/geometry.js?v=16"></script>
+  <script src="js/constraints.js?v=16"></script>
+  <script src="js/booleanUnion.js?v=16"></script>
+  <script src="js/exporters.js?v=16"></script>
+  <script src="js/optimizer.js?v=16"></script>
+  <script src="js/fem.js?v=16"></script>
+  <script src="js/canvas.js?v=16"></script>
+  <script src="js/app.js?v=16"></script>
 </body>
 </html>

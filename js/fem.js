@@ -173,9 +173,13 @@
       : (C.ASSIGNMENT_LIMITS.loadRollerDiameterMm * 0.5);
 
     const ds = o.designSpace || C.DEFAULT_DESIGN_SPACE;
-    const supportMinX = ds.hasTrapezoid
-      ? (ds.width * 0.5 - ds.shelfWidth)
-      : (ds.width * 0.5 - Math.max(40, ds.shelfWidth || 75));
+    const supportSpanMm = (typeof ds.supportSpanMm === 'number' && ds.supportSpanMm > 20)
+      ? ds.supportSpanMm
+      : C.DEFAULT_DESIGN_SPACE.supportSpanMm;
+    const supportHalfSpan = supportSpanMm * 0.5;
+    const supportContactHalfW = o.supportContactHalfWMm !== undefined
+      ? o.supportContactHalfWMm
+      : Math.max(h * 1.5, 5.0);
     const supportTolY = Math.max(h * 1.25, 3.0);
 
     const tester = buildFastPathTester(path, lw);
@@ -250,20 +254,21 @@
       }
     }
 
-    // 2. Support shelf BCs (y ≈ 0 on |x| >= supportMinX)
-    const findShelfNodes = (sideSign) => {
+    // 2. Fixed 3-point bend roller support BCs centered at x = ±(supportSpanMm / 2), y ≈ 0
+    const findRollerSupportNodes = (sideSign) => {
+      const targetX = supportHalfSpan;
       let shelfY = Infinity;
       for (let i = 0; i < nNodes; i++) {
         const sx = sideSign * nodeX[i];
-        if (sx >= supportMinX - 0.5 * h && nodeY[i] >= -supportTolY && nodeY[i] < shelfY) {
+        if (Math.abs(sx - targetX) <= supportContactHalfW && nodeY[i] >= -supportTolY && nodeY[i] < shelfY) {
           shelfY = nodeY[i];
         }
       }
       const list = [];
-      if (shelfY < 18.0) {
+      if (shelfY <= Math.max(6.0, h * 2.5)) {
         for (let i = 0; i < nNodes; i++) {
           const sx = sideSign * nodeX[i];
-          if (sx >= supportMinX - 0.5 * h && Math.abs(nodeY[i] - shelfY) <= h * 0.65) {
+          if (Math.abs(sx - targetX) <= supportContactHalfW && Math.abs(nodeY[i] - shelfY) <= h * 0.65) {
             list.push(i);
           }
         }
@@ -271,23 +276,29 @@
       return { shelfY, list };
     };
 
-    const rightSup = findShelfNodes(1);
+    const rightSup = findRollerSupportNodes(1);
     if (rightSup.list.length === 0) {
-      return { ok: false, error: `No bridge support contact on right shelf (x ≥ ${supportMinX.toFixed(1)} mm, y ≈ 0).` };
+      return {
+        ok: false,
+        error: `No bridge contact on right support roller at x = +${supportHalfSpan.toFixed(1)} mm (span ${supportSpanMm.toFixed(0)} mm, y ≈ 0).`,
+      };
     }
     for (const ni of rightSup.list) fixed[2 * ni + 1] = 1;
 
     let totalSupCount = rightSup.list.length;
     if (!useHalf) {
-      const leftSup = findShelfNodes(-1);
+      const leftSup = findRollerSupportNodes(-1);
       if (leftSup.list.length === 0) {
-        return { ok: false, error: `No bridge support contact on left shelf (x ≤ -${supportMinX.toFixed(1)} mm, y ≈ 0).` };
+        return {
+          ok: false,
+          error: `No bridge contact on left support roller at x = -${supportHalfSpan.toFixed(1)} mm (span ${supportSpanMm.toFixed(0)} mm, y ≈ 0).`,
+        };
       }
       for (const ni of leftSup.list) fixed[2 * ni + 1] = 1;
-      // Pin horizontal translation on the inner-most left support node (simply-supported pin + roller!)
+      // Pin horizontal translation on the left roller center node (simply-supported pin + roller!)
       let pinNode = leftSup.list[0];
       for (const ni of leftSup.list) {
-        if (nodeX[ni] > nodeX[pinNode]) pinNode = ni;
+        if (Math.abs(nodeX[ni] + supportHalfSpan) < Math.abs(nodeX[pinNode] + supportHalfSpan)) pinNode = ni;
       }
       fixed[2 * pinNode] = 1;
       totalSupCount += leftSup.list.length;
@@ -656,7 +667,7 @@
         maxIter: 2200,
         tol: 1e-5,
       });
-      if (!fem.ok || fem.supCount < (useSym ? 4 : 8)) return { ok: false };
+      if (!fem.ok || fem.supCount < (useSym ? 2 : 4)) return { ok: false };
 
       const actualDisp = continuousZ
         ? fem.topCenterDisp * (contZ / metrics.actualZHeightMm)

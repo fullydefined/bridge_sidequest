@@ -577,7 +577,7 @@
         return null;
       }
       try {
-        this._femWorker = new Worker('js/femWorker.js?v=15');
+        this._femWorker = new Worker('js/femWorker.js?v=16');
         this._femWorker.onmessage = (e) => this._onFemWorkerMessage(e.data);
         this._femWorker.onerror = (err) => {
           console.warn('FEM Worker fallback:', err.message);
@@ -1159,6 +1159,7 @@
 
       setVal('ds-width', st.designSpace.width);
       setVal('ds-top-height', st.designSpace.topHeight);
+      setVal('ds-support-span', st.designSpace.supportSpanMm !== undefined ? st.designSpace.supportSpanMm : C.DEFAULT_DESIGN_SPACE.supportSpanMm);
       setChk('ds-has-trapezoid', st.designSpace.hasTrapezoid);
       setVal('ds-shelf', st.designSpace.shelfWidth);
       setVal('ds-slope-run', st.designSpace.slopeRun);
@@ -1475,6 +1476,7 @@
             if (!Array.isArray(loaded.nodes) || loaded.nodes.length < 3) throw new Error('Invalid project file');
             this.clearFemResult();
             Object.assign(this.state, loaded);
+            this.state.designSpace = { ...C.DEFAULT_DESIGN_SPACE, ...(loaded.designSpace || {}) };
             this.state.nodes = G.normalizeToCircleNodes(this.state.nodes, this.state.rMin);
             this.state.selectedNode = null;
             this.recomputeAll(true);
@@ -1680,9 +1682,12 @@
       on('modal-nozzles', 'click', (e) => { if (e.target.id === 'modal-nozzles') e.target.classList.add('hidden'); });
 
       const updateDS = () => {
+        const w = G.clamp(parseFloat(document.getElementById('ds-width').value) || 685, 100, 2000);
+        const span = G.clamp(parseFloat(document.getElementById('ds-support-span').value) || C.DEFAULT_DESIGN_SPACE.supportSpanMm, 50, w);
         this.state.designSpace = {
-          width: G.clamp(parseFloat(document.getElementById('ds-width').value) || 685, 100, 2000),
+          width: w,
           topHeight: G.clamp(parseFloat(document.getElementById('ds-top-height').value) || 150, 20, 1000),
+          supportSpanMm: span,
           hasTrapezoid: document.getElementById('ds-has-trapezoid').checked,
           shelfWidth: G.clamp(parseFloat(document.getElementById('ds-shelf').value) || 0, 0, 400),
           slopeRun: G.clamp(parseFloat(document.getElementById('ds-slope-run').value) || 0, 0, 400),
@@ -1694,7 +1699,7 @@
         this._updateUI();
         this.canvas.render();
       };
-      ['ds-width', 'ds-top-height', 'ds-has-trapezoid', 'ds-shelf', 'ds-slope-run', 'ds-bot-depth'].forEach(id => on(id, 'change', updateDS));
+      ['ds-width', 'ds-top-height', 'ds-support-span', 'ds-has-trapezoid', 'ds-shelf', 'ds-slope-run', 'ds-bot-depth'].forEach(id => on(id, 'change', updateDS));
       on('btn-ds-reset', 'click', () => {
         this.state.designSpace = { ...C.DEFAULT_DESIGN_SPACE };
         this._syncInputsFromState();
