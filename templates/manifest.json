@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-08T14:53:59.396Z",
+  "generatedAt": "2026-12-08T15:10:09.812Z",
   "templates": [
     {
-      "id": "Warren Truss Arch (default).json",
-      "file": "Warren Truss Arch (default).json",
-      "name": "Warren Truss Arch",
+      "id": "v10_optimized_N9mm_Z51.38mm (default).json",
+      "file": "v10_optimized_N9mm_Z51.38mm (default).json",
+      "name": "v10_optimized_N9mm_Z51.38mm",
       "isDefault": true
     },
     {
@@ -20,9 +20,15 @@
       "isDefault": false
     },
     {
-      "id": "v10_optimized_N9mm_Z51.38mm.json",
-      "file": "v10_optimized_N9mm_Z51.38mm.json",
-      "name": "v10_optimized_N9mm_Z51.38mm",
+      "id": "v11_N9mm_Z51.38mm.json",
+      "file": "v11_N9mm_Z51.38mm.json",
+      "name": "v11_N9mm_Z51.38mm",
+      "isDefault": false
+    },
+    {
+      "id": "Warren Truss Arch.json",
+      "file": "Warren Truss Arch.json",
+      "name": "Warren Truss Arch",
       "isDefault": false
     }
   ]
