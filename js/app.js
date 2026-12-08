@@ -648,6 +648,13 @@
         } else if (kind === 'dxf-solid') {
           this._downloadText(`${stamp}_solid_outline.dxf`, E.exportSolidOutlineDXF(this.computed.path, st.lw, this.computed.designSpacePoly), 'application/dxf');
           this.showToast('Exported 2D Merged Solid Outline DXF');
+        } else if (kind === 'dxf-solid-only') {
+          this._downloadText(
+            `${stamp}_solid_outline_only.dxf`,
+            E.exportSolidOutlineDXF(this.computed.path, st.lw, null, { includeCenterline: false, includeDesignSpace: false }),
+            'application/dxf'
+          );
+          this.showToast('Exported 2D Solid Outline Only DXF (no centerline or design space)');
         } else if (kind === 'svg') {
           this._downloadText(`${stamp}.svg`, E.exportSVG(this.computed.path, st.lw, this.computed.designSpacePoly), 'image/svg+xml');
           this.showToast('Exported 1:1 mm SVG');

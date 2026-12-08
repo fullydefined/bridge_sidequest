@@ -101,6 +101,11 @@ test('All 3 starter templates pass radius, design space, hotspot, and STEP manif
 
     const dxfCl = E.exportCenterlineDXF(path, dsPoly);
     assert(dxfCl.includes('LINE') && dxfCl.includes('ARC') && !dxfCl.includes('NaN'));
+    const dxfSolidOnly = E.exportSolidOutlineDXF(path, lw, null, { union, includeCenterline: false, includeDesignSpace: false });
+    assert(dxfSolidOnly.includes('SOLID_OUTLINE') && dxfSolidOnly.includes('POLYLINE') && !dxfSolidOnly.includes('NaN'),
+      `Template ${key} solid-only DXF includes SOLID_OUTLINE polylines`);
+    assert(!dxfSolidOnly.includes('CENTERLINE') && !dxfSolidOnly.includes('DESIGN_SPACE') && !dxfSolidOnly.includes('\nLINE\n') && !dxfSolidOnly.includes('\nARC\n'),
+      `Template ${key} solid-only DXF must exclude centerline and design space`);
     const svg = E.exportSVG(path, lw, dsPoly, { union });
     assert(svg.includes('fill-rule="evenodd"') && !svg.includes('NaN'));
   }
