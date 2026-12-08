@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=14">
-  <link rel="stylesheet" href="css/styles.css?v=14">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
+  <link rel="stylesheet" href="css/styles.css?v=15">
 </head>
 <body>
   <div class="app-shell">
@@ -249,6 +249,83 @@
             </div>
           </div>
         </section>
+
+        <!-- PANEL 0B: 2D PLANE-STRESS FEM & STIFFNESS OPTIMIZER -->
+        <details class="panel fem-panel" open>
+          <summary>2D FEM &amp; Stiffness Optimizer</summary>
+          <div class="panel-body">
+            <div class="fem-btn-row">
+              <button id="btn-fem-run" class="btn-primary" title="Run 2D plane-stress Q4 FEM simulation (COMSOL-calibrated)">Simulate FEM</button>
+              <button id="btn-fem-opt" class="btn-accent" title="Automatically morph unlocked corners to minimize deflection while obeying all TPAC rules">Auto-Optimize</button>
+            </div>
+
+            <div id="fem-progress-wrap" class="fem-progress-wrap hidden">
+              <div class="fem-progress-top">
+                <span id="fem-progress-text">Optimizing…</span>
+                <span id="fem-progress-pct" class="mono-accent">0%</span>
+              </div>
+              <div class="fem-progress-track">
+                <div id="fem-progress-bar" class="fem-progress-bar" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="fem-stats-grid">
+              <div class="fem-stat">
+                <span class="stat-k">Deflection δ</span>
+                <span class="stat-v" id="val-fem-disp">—</span>
+                <span class="fem-sub" id="val-fem-disp-sub">Click Simulate</span>
+              </div>
+              <div class="fem-stat">
+                <span class="stat-k">Peak Stress σ<sub>vm</sub></span>
+                <span class="stat-v" id="val-fem-stress">—</span>
+                <span class="fem-sub" id="val-fem-sf">SF vs 98.9 MPa</span>
+              </div>
+              <div class="fem-stat">
+                <span class="stat-k">Stiffness k</span>
+                <span class="stat-v" id="val-fem-stiff">—</span>
+                <span class="fem-sub" id="val-fem-meta">2D Plane Stress</span>
+              </div>
+            </div>
+
+            <div class="form-row two-col">
+              <label title="Young's modulus (Transmare r-PP 30GF: Flexural 4953 MPa matches COMSOL 3-pt bend; Tensile 5492 MPa)">
+                <span>Modulus E (MPa)</span>
+                <select id="inp-fem-modulus">
+                  <option value="4953" selected>4953 (Flexural)</option>
+                  <option value="5492">5492 (Tensile)</option>
+                </select>
+              </label>
+              <label title="Mesh grid size h (2.0 mm is COMSOL-calibrated; 1.5 mm is finest)">
+                <span>Mesh Size h</span>
+                <select id="inp-fem-mesh">
+                  <option value="2.5">2.5 mm (Fast)</option>
+                  <option value="2.0" selected>2.0 mm (COMSOL)</option>
+                  <option value="1.5">1.5 mm (Fine)</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="form-row two-col">
+              <label title="Downward load applied over the Ø30 mm top center roller">
+                <span>Load F (kN)</span>
+                <input id="inp-fem-load" type="number" step="1" min="1" max="100" value="15">
+              </label>
+              <label title="Exaggerate deformation visually on canvas (0× = undeformed)">
+                <div class="label-between">
+                  <span>Deform</span>
+                  <span class="mono-accent" id="val-fem-deform">10×</span>
+                </div>
+                <input id="inp-fem-deform" type="range" min="0" max="25" step="1" value="10">
+              </label>
+            </div>
+
+            <div class="fem-toggles">
+              <label class="chk"><input id="opt-fem-heatmap" type="checkbox" checked> Show von Mises stress heatmap</label>
+              <label class="chk" title="Allow the optimizer to shorten low-stress path length to unlock extra Z layers within 2.0 kg"><input id="opt-fem-autolayers" type="checkbox" checked> Auto-adjust Z layers during optimization</label>
+            </div>
+            <p class="hint-text">Respects locked corners (<kbd>L</kbd>). Lock any corner you want held fixed before clicking <em>Auto-Optimize</em>.</p>
+          </div>
+        </details>
 
         <!-- PANEL 1: NOZZLE & PRINT CONSTRAINTS -->
         <details class="panel" open>
@@ -494,13 +571,14 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=14"></script>
-  <script src="js/geometry.js?v=14"></script>
-  <script src="js/constraints.js?v=14"></script>
-  <script src="js/booleanUnion.js?v=14"></script>
-  <script src="js/exporters.js?v=14"></script>
-  <script src="js/optimizer.js?v=14"></script>
-  <script src="js/canvas.js?v=14"></script>
-  <script src="js/app.js?v=14"></script>
+  <script src="js/constants.js?v=15"></script>
+  <script src="js/geometry.js?v=15"></script>
+  <script src="js/constraints.js?v=15"></script>
+  <script src="js/booleanUnion.js?v=15"></script>
+  <script src="js/exporters.js?v=15"></script>
+  <script src="js/optimizer.js?v=15"></script>
+  <script src="js/fem.js?v=15"></script>
+  <script src="js/canvas.js?v=15"></script>
+  <script src="js/app.js?v=15"></script>
 </body>
 </html>

@@ -13,6 +13,7 @@ const K = require('../js/constraints.js');
 const BU = require('../js/booleanUnion.js');
 const E = require('../js/exporters.js');
 const O = require('../js/optimizer.js');
+const FEM = require('../js/fem.js');
 
 let passed = 0;
 let failed = 0;
@@ -512,7 +513,70 @@ test('ZIP bundle packager produces valid PKZIP archive with UTF-8 CAD files and 
   assert.strictEqual(dv.getUint32(cdOff, true), 0x02014b50, 'Central directory signature valid');
 });
 
-// 15. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS
+// 15. Built-in 2D Plane-Stress Q4 FEM Solver (Half & Full Model) & Stiffness Optimizer
+test('Built-in 2D Plane-Stress FEM (half vs full model parity) & locked-corner stiffness optimizer', () => {
+  const ds = C.DEFAULT_DESIGN_SPACE;
+  const spec = C.getNozzleSpec(6);
+  const bead = C.computeBeadFromNozzle(6, spec.ratio, 0.8, 'rounded');
+  const lw = Number(bead.lw.toFixed(2)), lh = Number(bead.lh.toFixed(2));
+  const outR = 1.5 * lw;
+  // Clean symmetric tied-arch triangle resting on y=0 shelves with top pad at y=150
+  const cNodes = [
+    { cx:  -24, cy: 150 - outR - 0.1, turn: 1 },
+    { cx: -292, cy: outR + 0.1,       turn: 1 },
+    { cx:  292, cy: outR + 0.1,       turn: 1 },
+    { cx:   24, cy: 150 - outR - 0.1, turn: 1 },
+  ];
+  const path = G.computeFilletedPath(cNodes, lw, { clampForRender: false });
+  const optL = O.optimizeLayersForWeight(path, { lw, lh, crossSectionType: 'rounded', densityKgM3: 1128, maxMassKg: 2.0 }, 2.0);
+
+  // A. Half-model vs Full-model FEM parity on symmetric tied-arch bridge
+  const femHalf = FEM.solveBridgeFEM(path, {
+    lw, thicknessMm: optL.zHeightMm, E: 4953, nu: 0.35, totalForceN: 15000,
+    designSpace: ds, h: 3.0, useHalfSymmetry: true, includeField: true,
+  });
+  const femFull = FEM.solveBridgeFEM(path, {
+    lw, thicknessMm: optL.zHeightMm, E: 4953, nu: 0.35, totalForceN: 15000,
+    designSpace: ds, h: 3.0, useHalfSymmetry: false, includeField: true,
+  });
+  assert.strictEqual(femHalf.ok, true, 'Half-model FEM must succeed');
+  assert.strictEqual(femFull.ok, true, 'Full-model FEM must succeed');
+  assert(femHalf.topCenterDisp > 1.0 && femHalf.topCenterDisp < 20.0,
+    `Reasonable tied-arch deflection expected (1..20 mm), got ${femHalf.topCenterDisp.toFixed(2)} mm`);
+  const relDiff = Math.abs(femHalf.topCenterDisp - femFull.topCenterDisp) / femFull.topCenterDisp;
+  assert(relDiff < 0.08, `Half vs Full FEM must match closely (got half=${femHalf.topCenterDisp.toFixed(3)}, full=${femFull.topCenterDisp.toFixed(3)})`);
+  assert(femHalf.elemCx && femHalf.elemCx.length === femHalf.nSolvedElems * 2, 'Half-model mirrors field arrays for full-bridge heatmap');
+  assert(femHalf.maxVmBody > 10 && femHalf.safetyFactor > 0, 'Computes positive von Mises stress and safety factor');
+
+  // B. Colormap LUT sanity
+  const rgb0 = FEM.stressColorRGB(0), rgb1 = FEM.stressColorRGB(1);
+  assert(rgb0[2] > rgb0[0] && rgb1[0] > rgb1[2], 'Stress colormap transitions blue -> red');
+
+  // C. Stiffness optimizer respects locked corners and improves/preserves valid bridge
+  const lockedNodes = K.cloneNodes(cNodes);
+  lockedNodes[0].lockMode = 'center';
+  lockedNodes[0].locked = true;
+  lockedNodes[3].lockMode = 'center';
+  lockedNodes[3].locked = true;
+  const origCx0 = lockedNodes[0].cx, origCy0 = lockedNodes[0].cy;
+  const st = {
+    designSpace: ds, nozzleDiameter: 6, crossSectionType: 'rounded',
+    lw, lh, layerTimeSec: spec.layerTime, rMin: lw, rMinMultiplier: 1.0,
+    stepoverFactor: 0.85, symmetry: true, densityKgM3: 1128, maxMassKg: 2.0,
+    numLayers: optL.numLayers, exportThicknessMm: Number(optL.zHeightMm.toFixed(2)),
+    nodes: lockedNodes,
+  };
+  const optSession = FEM.createStiffnessOptimizer(st, { E: 4953, totalForceN: 15000, autoLayers: true });
+  const prog = optSession.stepBatch(8);
+  assert(prog.totalEvals > 0 && prog.progress > 0, 'Optimizer executes candidate batches cleanly');
+  const fin = optSession.finalize(3.0);
+  assert.strictEqual(fin.fem.ok, true, 'Finalized bridge passes FEM');
+  assert(fin.fem.topCenterDisp <= femHalf.topCenterDisp + 0.1, 'Optimizer never worsens deflection');
+  approx(fin.nodes[0].cx, origCx0, 1e-9, 'Locked corner X stayed fixed during optimization');
+  approx(fin.nodes[0].cy, origCy0, 1e-9, 'Locked corner Y stayed fixed during optimization');
+});
+
+// 16. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS
 test('DOM IDs, GitHub Pages relative assets, and right sidebar scroll CSS', () => {
   const rootDir = path.resolve(__dirname, '..');
   const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');

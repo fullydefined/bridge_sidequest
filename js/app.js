@@ -13,6 +13,7 @@
   const BU = root.BridgeCAD.BooleanUnion;
   const E = root.BridgeCAD.Exporters;
   const O = root.BridgeCAD.Optimizer;
+  const FEM = root.BridgeCAD.FEM;
   const BridgeCanvas = root.BridgeCAD.BridgeCanvas;
 
   class BridgeCADApp {
@@ -60,6 +61,13 @@
         showCornerLabels: true,
         showCentroid: true,
 
+        showFemHeatmap: true,
+        femModulusMPa: C.MATERIAL_DEFAULT.flexuralModulusMPa, // 4953 MPa (COMSOL-calibrated)
+        femMeshMm: 2.0,
+        femLoadKN: C.ASSIGNMENT_LIMITS.loadForceKN,
+        femDeformScale: 10,
+        femAutoLayers: true,
+
         densityKgM3: C.MATERIAL_DEFAULT.densityKgM3,
         maxMassKg: C.ASSIGNMENT_LIMITS.maxMassKg,
         numLayers: initLayers,
@@ -77,7 +85,16 @@
         adjacency: null,
         union: null,
         metrics: null,
+        fem: null,
+        femStale: false,
       };
+
+      this._femWorker = null;
+      this._femReqId = 0;
+      this._femBusy = false;
+      this._femOptRunning = false;
+      this._femOptCancelFallback = false;
+      this._femLastDisp = null;
 
       this.history = [];
       this.historyIndex = -1;
@@ -113,6 +130,7 @@
       const adjacency = K.analyzeBeadAdjacency(path, st.lw, st.rMin, st.stepoverFactor, { fast: !includeHeavy });
       const metrics = O.computeMetrics(path, union, adjacency, boxCheck, st);
 
+      const prevFem = this.computed ? this.computed.fem : null;
       this.computed = {
         designSpacePoly: dsPoly,
         designSpaceEdges: dsEdges,
@@ -121,7 +139,10 @@
         adjacency,
         union,
         metrics,
+        fem: prevFem,
+        femStale: prevFem ? true : false,
       };
+      if (prevFem) this._updateFemUI();
     }
 
     setNodesLive(nodes) {
@@ -130,7 +151,21 @@
       this._updateUI();
     }
 
+    clearFemResult() {
+      if (this._femOptRunning) {
+        if (this._femWorker) this._femWorker.postMessage({ cmd: 'cancel' });
+        this._femOptCancelFallback = true;
+        this._femReqId++;
+        this._setFemRunningState(false, false);
+      }
+      this.computed.fem = null;
+      this.computed.femStale = false;
+      this._femLastDisp = null;
+      this._updateFemUI();
+    }
+
     replaceAllNodes(nodes, label) {
+      this.clearFemResult();
       this.state.nodes = K.cloneNodes(G.normalizeToCircleNodes(nodes, this.state.rMin));
       this.state.selectedNode = null;
       this.recomputeAll(true);
@@ -531,6 +566,287 @@
     }
 
     // =========================================================================
+    // 2D PLANE-STRESS FEM SIMULATION & LIVE STIFFNESS OPTIMIZATION
+    // =========================================================================
+
+    _getFemWorker() {
+      if (this._femWorker) return this._femWorker;
+      // Use dedicated Web Worker on http(s):// (GitHub Pages / localhost) for 60 FPS UI;
+      // on local file://, browsers restrict Worker scripts, so fall back seamlessly to main thread!
+      if (typeof Worker === 'undefined' || (window.location && window.location.protocol === 'file:')) {
+        return null;
+      }
+      try {
+        this._femWorker = new Worker('js/femWorker.js?v=15');
+        this._femWorker.onmessage = (e) => this._onFemWorkerMessage(e.data);
+        this._femWorker.onerror = (err) => {
+          console.warn('FEM Worker fallback:', err.message);
+          this._femWorker = null;
+          this._setFemRunningState(false, false);
+        };
+        return this._femWorker;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    _getFemOptions() {
+      return {
+        E: this.state.femModulusMPa || 4953,
+        nu: 0.35,
+        h: this.state.femMeshMm || 2.0,
+        totalForceN: (this.state.femLoadKN || 15) * 1000,
+        autoLayers: this.state.femAutoLayers !== false,
+        finalH: this.state.femMeshMm || 2.0,
+      };
+    }
+
+    _setFemRunningState(solving, optimizing) {
+      this._femBusy = solving;
+      this._femOptRunning = optimizing;
+      const runBtn = document.getElementById('btn-fem-run');
+      const optBtn = document.getElementById('btn-fem-opt');
+      const progWrap = document.getElementById('fem-progress-wrap');
+      if (runBtn) {
+        runBtn.disabled = solving || optimizing;
+        runBtn.textContent = solving ? 'Solving…' : 'Simulate FEM';
+      }
+      if (optBtn) {
+        optBtn.disabled = solving;
+        optBtn.textContent = optimizing ? 'Stop & Keep Best' : 'Auto-Optimize';
+        optBtn.classList.toggle('btn-danger', optimizing);
+        optBtn.classList.toggle('btn-accent', !optimizing);
+      }
+      if (progWrap) {
+        progWrap.classList.toggle('hidden', !optimizing);
+      }
+    }
+
+    _updateFemProgress(prog) {
+      const txt = document.getElementById('fem-progress-text');
+      const pctEl = document.getElementById('fem-progress-pct');
+      const bar = document.getElementById('fem-progress-bar');
+      const pct = Math.round((prog.progress || 0) * 100);
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (bar) bar.style.width = `${pct}%`;
+      if (txt) {
+        const curStr = Number.isFinite(prog.currentDisp) ? `${prog.currentDisp.toFixed(2)} mm` : '—';
+        const deltaStr = (Number.isFinite(prog.startDisp) && Number.isFinite(prog.currentDisp) && prog.startDisp > 0)
+          ? ` (${((prog.currentDisp / prog.startDisp - 1) * 100).toFixed(1)}%)`
+          : '';
+        txt.textContent = `${prog.stageName} · ${curStr}${deltaStr} · ${prog.numLayers}L`;
+      }
+    }
+
+    _updateFemUI() {
+      const dispEl = document.getElementById('val-fem-disp');
+      const dispSub = document.getElementById('val-fem-disp-sub');
+      const stressEl = document.getElementById('val-fem-stress');
+      const sfEl = document.getElementById('val-fem-sf');
+      const stiffEl = document.getElementById('val-fem-stiff');
+      const metaEl = document.getElementById('val-fem-meta');
+      if (!dispEl) return;
+
+      const fem = this.computed.fem;
+      if (!fem || !fem.ok) {
+        dispEl.textContent = '—';
+        if (dispSub) { dispSub.textContent = fem && fem.error ? 'Check geometry' : 'Click Simulate'; dispSub.className = 'fem-sub'; }
+        if (stressEl) stressEl.textContent = '—';
+        if (sfEl) { sfEl.textContent = 'SF vs 98.9 MPa'; sfEl.className = 'fem-sub'; }
+        if (stiffEl) stiffEl.textContent = '—';
+        if (metaEl) metaEl.textContent = '2D Plane Stress';
+        return;
+      }
+
+      dispEl.textContent = `${fem.topCenterDisp.toFixed(2)} mm`;
+      if (dispSub) {
+        if (this.computed.femStale) {
+          dispSub.textContent = 'Outdated · re-run';
+          dispSub.className = 'fem-sub warn';
+        } else if (Number.isFinite(this._femLastDisp) && Math.abs(this._femLastDisp - fem.topCenterDisp) > 0.005) {
+          const pct = ((fem.topCenterDisp - this._femLastDisp) / this._femLastDisp) * 100;
+          dispSub.textContent = `${pct <= 0 ? '' : '+'}${pct.toFixed(1)}% vs prev`;
+          dispSub.className = `fem-sub ${pct <= 0 ? 'good' : 'warn'}`;
+        } else {
+          dispSub.textContent = `${fem.solveMs} ms (${fem.useHalf ? 'half' : 'full'})`;
+          dispSub.className = 'fem-sub good';
+        }
+      }
+
+      if (stressEl) stressEl.textContent = `${fem.maxVmBody.toFixed(1)} MPa`;
+      if (sfEl) {
+        sfEl.textContent = `SF ${fem.safetyFactor.toFixed(2)}× (flex)`;
+        sfEl.className = `fem-sub ${fem.safetyFactor >= 1.25 ? 'good' : fem.safetyFactor >= 1.0 ? 'warn' : 'bad'}`;
+      }
+      if (stiffEl) stiffEl.textContent = `${fem.stiffnessKnPerMm.toFixed(2)} kN/mm`;
+      if (metaEl) metaEl.textContent = `${fem.nElems} Q4 · h=${fem.h}mm`;
+    }
+
+    _applyFemResult(fem, silentToast) {
+      if (!fem || !fem.ok) {
+        this.computed.fem = fem || null;
+        this.computed.femStale = false;
+        this._updateFemUI();
+        this.showToast(`FEM failed: ${(fem && fem.error) || 'Invalid bridge geometry'}`);
+        return;
+      }
+      if (this.computed.fem && this.computed.fem.ok && !this.computed.femStale) {
+        this._femLastDisp = this.computed.fem.topCenterDisp;
+      }
+      this.computed.fem = fem;
+      this.computed.femStale = false;
+      this.state.showFemHeatmap = true;
+      const hmChk = document.getElementById('opt-fem-heatmap');
+      if (hmChk) hmChk.checked = true;
+      this._updateFemUI();
+      if (this.canvas) this.canvas.render();
+      if (!silentToast) {
+        this.showToast(`FEM complete: δ = ${fem.topCenterDisp.toFixed(2)} mm · σ_vm = ${fem.maxVmBody.toFixed(1)} MPa (${fem.solveMs} ms)`);
+      }
+    }
+
+    _onFemWorkerMessage(msg) {
+      if (!msg || msg.id !== this._femReqId) return;
+      if (msg.type === 'solved') {
+        this._setFemRunningState(false, false);
+        this._applyFemResult(msg.result, false);
+      } else if (msg.type === 'opt-progress') {
+        const prog = msg.progress;
+        this._updateFemProgress(prog);
+        if (prog.improved && prog.nodes) {
+          this.state.nodes = prog.nodes;
+          this.state.numLayers = prog.numLayers;
+          this.state.exportThicknessMm = Number((prog.numLayers * this.state.lh).toFixed(2));
+          this.recomputeAll(false);
+          this._syncInputsFromState();
+          this._updateUI();
+          if (this.canvas) this.canvas.render();
+        }
+      } else if (msg.type === 'opt-done') {
+        this._finishOptimization(msg.result, msg.cancelled);
+      } else if (msg.type === 'opt-error') {
+        this._setFemRunningState(false, false);
+        this.showToast(`Optimizer error: ${msg.error}`);
+      }
+    }
+
+    _finishOptimization(res, cancelled) {
+      this._setFemRunningState(false, false);
+      if (!res || !res.nodes) {
+        this.showToast('Optimization stopped — no valid improvement found');
+        return;
+      }
+      this._femLastDisp = res.startDisp;
+      this.state.nodes = res.nodes;
+      this.state.numLayers = res.numLayers;
+      this.state.exportThicknessMm = res.exportThicknessMm;
+      this.state.selectedNode = null;
+      this.recomputeAll(true);
+      this.commitHistory(cancelled ? 'Auto-optimize stiffness (partial)' : 'Auto-optimize bridge stiffness');
+      this._syncInputsFromState();
+      this._updateUI();
+      this._applyFemResult(res.fem, true);
+
+      if (res.fem && res.fem.ok && Number.isFinite(res.startDisp)) {
+        const pct = ((res.fem.topCenterDisp - res.startDisp) / res.startDisp) * 100;
+        this.showToast(
+          `${cancelled ? 'Stopped & kept best' : 'Optimized'}: δ ${res.startDisp.toFixed(2)} → ${res.fem.topCenterDisp.toFixed(2)} mm (${pct.toFixed(1)}%, ${res.numLayers} layers)`
+        );
+      } else {
+        this.showToast(`Optimization finished (${res.totalImprovements} improvements)`);
+      }
+    }
+
+    runFemSimulation() {
+      if (this._femBusy || this._femOptRunning) return;
+      if (!this.state.nodes || this.state.nodes.length < 3) {
+        this.showToast('Draw a closed bridge loop before running FEM');
+        return;
+      }
+      const reqId = ++this._femReqId;
+      const opts = this._getFemOptions();
+      this._setFemRunningState(true, false);
+
+      const worker = this._getFemWorker();
+      if (worker) {
+        worker.postMessage({ cmd: 'solve', id: reqId, state: JSON.parse(JSON.stringify(this.state)), options: opts });
+      } else {
+        // file:// fallback: yield 1 frame so button state updates, then solve cleanly
+        setTimeout(() => {
+          const path = G.computeFilletedPath(this.state.nodes, this.state.rMin, { clampForRender: false });
+          const sym = this.state.symmetry ? K.analyzeSymmetry(this.state.nodes).isSymmetric : false;
+          const res = FEM.solveBridgeFEM(path, {
+            lw: this.state.lw,
+            thicknessMm: this.state.numLayers * this.state.lh,
+            E: opts.E,
+            nu: opts.nu,
+            totalForceN: opts.totalForceN,
+            designSpace: this.state.designSpace,
+            h: opts.h,
+            useHalfSymmetry: sym,
+            includeField: true,
+          });
+          this._setFemRunningState(false, false);
+          this._applyFemResult(res, false);
+        }, 25);
+      }
+    }
+
+    toggleFemOptimization() {
+      if (this._femOptRunning) {
+        // Cancel gracefully & keep best found so far!
+        if (this._femWorker) this._femWorker.postMessage({ cmd: 'cancel' });
+        this._femOptCancelFallback = true;
+        return;
+      }
+      if (this._femBusy) return;
+      if (!this.state.nodes || this.state.nodes.length < 3) {
+        this.showToast('Draw a closed bridge loop before optimizing');
+        return;
+      }
+      const m = this.computed.metrics;
+      if (!m || !m.checks.closedLoop || !m.checks.insideDesignSpace || !m.checks.minRadiusOk) {
+        this.showToast('Click "Fit to Rules" first so the starting bridge is valid before optimizing');
+        return;
+      }
+
+      const reqId = ++this._femReqId;
+      const opts = this._getFemOptions();
+      this._femOptCancelFallback = false;
+      this._setFemRunningState(false, true);
+      this._updateFemProgress({ progress: 0.02, stageName: 'Starting', currentDisp: null, startDisp: null, numLayers: this.state.numLayers });
+
+      const worker = this._getFemWorker();
+      if (worker) {
+        worker.postMessage({ cmd: 'optimize', id: reqId, state: JSON.parse(JSON.stringify(this.state)), options: opts });
+      } else {
+        // file:// async time-sliced fallback (keeps UI responsive!)
+        const opt = FEM.createStiffnessOptimizer(JSON.parse(JSON.stringify(this.state)), opts);
+        const tick = () => {
+          if (reqId !== this._femReqId) return;
+          if (this._femOptCancelFallback || opt.isFinished()) {
+            const finalRes = opt.finalize(opts.finalH);
+            this._finishOptimization(finalRes, this._femOptCancelFallback);
+            return;
+          }
+          const prog = opt.stepBatch(3);
+          this._updateFemProgress(prog);
+          if (prog.improved && prog.nodes) {
+            this.state.nodes = prog.nodes;
+            this.state.numLayers = prog.numLayers;
+            this.state.exportThicknessMm = Number((prog.numLayers * this.state.lh).toFixed(2));
+            this.recomputeAll(false);
+            this._syncInputsFromState();
+            this._updateUI();
+            if (this.canvas) this.canvas.render();
+          }
+          setTimeout(tick, 10);
+        };
+        setTimeout(tick, 20);
+      }
+    }
+
+    // =========================================================================
     // NOZZLE, OPTIMIZER & EXPORTS
     // =========================================================================
 
@@ -865,6 +1181,15 @@
       setChk('opt-show-corner-labels', st.showCornerLabels);
       setChk('opt-show-centroid', st.showCentroid);
 
+      setVal('inp-fem-modulus', String(st.femModulusMPa || 4953));
+      setVal('inp-fem-mesh', String(st.femMeshMm || 2.0));
+      setVal('inp-fem-load', st.femLoadKN || 15);
+      setVal('inp-fem-deform', st.femDeformScale !== undefined ? st.femDeformScale : 10);
+      const defLbl = document.getElementById('val-fem-deform');
+      if (defLbl) defLbl.textContent = `${st.femDeformScale !== undefined ? st.femDeformScale : 10}×`;
+      setChk('opt-fem-heatmap', st.showFemHeatmap !== false);
+      setChk('opt-fem-autolayers', st.femAutoLayers !== false);
+
       setVal('inp-freehand-res', st.freehandResolution);
       setVal('inp-freehand-res-side', st.freehandResolution);
       const fhLabel = document.getElementById('val-freehand-res');
@@ -1054,6 +1379,7 @@
           this.showToast('Workspace is already empty');
           return;
         }
+        this.clearFemResult();
         this.state.nodes = [];
         this.state.selectedNode = null;
         this.recomputeAll(true);
@@ -1147,6 +1473,7 @@
             const parsed = JSON.parse(reader.result);
             const loaded = parsed.state || parsed;
             if (!Array.isArray(loaded.nodes) || loaded.nodes.length < 3) throw new Error('Invalid project file');
+            this.clearFemResult();
             Object.assign(this.state, loaded);
             this.state.nodes = G.normalizeToCircleNodes(this.state.nodes, this.state.rMin);
             this.state.selectedNode = null;
@@ -1321,6 +1648,33 @@
       });
 
       on('btn-opt-layers', 'click', () => this.runOptimizeLayers());
+      on('btn-fem-run', 'click', () => this.runFemSimulation());
+      on('btn-fem-opt', 'click', () => this.toggleFemOptimization());
+      on('inp-fem-modulus', 'change', (e) => {
+        this.state.femModulusMPa = parseFloat(e.target.value) || 4953;
+        if (this.computed.fem) { this.computed.femStale = true; this._updateFemUI(); this.canvas.render(); }
+      });
+      on('inp-fem-mesh', 'change', (e) => {
+        this.state.femMeshMm = parseFloat(e.target.value) || 2.0;
+        if (this.computed.fem) { this.computed.femStale = true; this._updateFemUI(); this.canvas.render(); }
+      });
+      on('inp-fem-load', 'change', (e) => {
+        this.state.femLoadKN = G.clamp(parseFloat(e.target.value) || 15, 1, 100);
+        if (this.computed.fem) { this.computed.femStale = true; this._updateFemUI(); this.canvas.render(); }
+      });
+      on('inp-fem-deform', 'input', (e) => {
+        this.state.femDeformScale = G.clamp(parseFloat(e.target.value) || 0, 0, 25);
+        const lbl = document.getElementById('val-fem-deform');
+        if (lbl) lbl.textContent = `${this.state.femDeformScale}×`;
+        this.canvas.render();
+      });
+      on('opt-fem-heatmap', 'change', (e) => {
+        this.state.showFemHeatmap = e.target.checked;
+        this.canvas.render();
+      });
+      on('opt-fem-autolayers', 'change', (e) => {
+        this.state.femAutoLayers = e.target.checked;
+      });
       on('btn-compare-nozzles', 'click', () => this.openNozzleComparisonModal());
       on('btn-close-nozzle-modal', 'click', () => document.getElementById('modal-nozzles').classList.add('hidden'));
       on('modal-nozzles', 'click', (e) => { if (e.target.id === 'modal-nozzles') e.target.classList.add('hidden'); });
