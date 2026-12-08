@@ -609,8 +609,7 @@
       document.getElementById('modal-nozzles').classList.remove('hidden');
     }
 
-    _downloadText(filename, content, mime) {
-      const blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+    _downloadBlob(filename, blob) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url; a.download = filename;
@@ -618,6 +617,116 @@
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    _downloadText(filename, content, mime) {
+      this._downloadBlob(filename, new Blob([content], { type: mime || 'text/plain;charset=utf-8' }));
+    }
+
+    getSelectedZipItems() {
+      const items = [];
+      document.querySelectorAll('#zip-menu input[data-zip-item]').forEach(cb => {
+        if (cb.checked) items.push(cb.dataset.zipItem);
+      });
+      return items;
+    }
+
+    _updateZipButtonLabel() {
+      const count = this.getSelectedZipItems().length;
+      const btn = document.getElementById('btn-zip-download-menu');
+      if (btn) {
+        btn.textContent = count === 0 ? 'Select at least 1 file' : `Download ZIP (${count} ${count === 1 ? 'file' : 'files'})`;
+        btn.disabled = count === 0;
+      }
+    }
+
+    exportZipBundle() {
+      const selected = this.getSelectedZipItems();
+      if (selected.length === 0) {
+        this.showToast('Select at least one file in the Export ZIP dropdown');
+        return;
+      }
+      const needsGeom = selected.some(k => !['json-save', 'sldmat'].includes(k));
+      if (needsGeom && (!this.state.nodes || this.state.nodes.length < 3)) {
+        this.showToast('Draw a closed bridge loop before exporting ZIP');
+        return;
+      }
+
+      const st = this.state;
+      const m = this.computed.metrics;
+      const stamp = `bridge_N${st.nozzleDiameter}mm_Z${Math.round(m.actualZHeightMm)}mm`;
+      const entries = [];
+
+      try {
+        // Precompute merged solid union once if any solid/vector export is selected
+        const needsUnion = selected.some(k => ['step', 'dxf-solid', 'dxf-solid-only', 'svg'].includes(k));
+        const union = needsUnion
+          ? BU.computeSolidUnion(this.computed.path, st.lw, { maxArcDeg: 8.0 })
+          : null;
+
+        if (selected.includes('step')) {
+          entries.push({
+            name: `${stamp}.step`,
+            data: E.exportSTEP(this.computed.path, st.lw, m.actualZHeightMm, { name: stamp, union }),
+          });
+        }
+        if (selected.includes('dxf-centerline')) {
+          entries.push({
+            name: `${stamp}_centerline.dxf`,
+            data: E.exportCenterlineDXF(this.computed.path, this.computed.designSpacePoly),
+          });
+        }
+        if (selected.includes('dxf-solid')) {
+          entries.push({
+            name: `${stamp}_solid_outline.dxf`,
+            data: E.exportSolidOutlineDXF(this.computed.path, st.lw, this.computed.designSpacePoly, { union }),
+          });
+        }
+        if (selected.includes('dxf-solid-only')) {
+          entries.push({
+            name: `${stamp}_solid_outline_only.dxf`,
+            data: E.exportSolidOutlineDXF(this.computed.path, st.lw, null, { union, includeCenterline: false, includeDesignSpace: false }),
+          });
+        }
+        if (selected.includes('svg')) {
+          entries.push({
+            name: `${stamp}.svg`,
+            data: E.exportSVG(this.computed.path, st.lw, this.computed.designSpacePoly, { union }),
+          });
+        }
+        if (selected.includes('sldmat')) {
+          entries.push({
+            name: 'Transmare_rPP_30GF.sldmat',
+            data: E.exportSLDMAT(st),
+          });
+        }
+        if (selected.includes('csv-settings')) {
+          entries.push({
+            name: `${stamp}_printing_settings.csv`,
+            data: E.exportPrintingSettingsCSV(m, st),
+          });
+        }
+        if (selected.includes('json-save')) {
+          entries.push({
+            name: `${stamp}.json`,
+            data: JSON.stringify({ version: 2, state: st }, null, 2),
+          });
+        }
+        if (selected.includes('png')) {
+          const dataUrl = this.canvas.exportScreenshotPNG(1600, 900);
+          entries.push({
+            name: `${stamp}_preview.png`,
+            data: E.dataUrlToUint8Array(dataUrl),
+          });
+        }
+
+        const zipBytes = E.buildZipBytes(entries);
+        this._downloadBlob(`${stamp}_bundle.zip`, new Blob([zipBytes], { type: 'application/zip' }));
+        this.showToast(`Exported ZIP bundle (${entries.length} ${entries.length === 1 ? 'file' : 'files'})`);
+      } catch (err) {
+        console.error(err);
+        this.showToast(`ZIP export failed: ${err.message}`);
+      }
     }
 
     exportFile(kind) {
@@ -658,6 +767,11 @@
         } else if (kind === 'svg') {
           this._downloadText(`${stamp}.svg`, E.exportSVG(this.computed.path, st.lw, this.computed.designSpacePoly), 'image/svg+xml');
           this.showToast('Exported 1:1 mm SVG');
+        } else if (kind === 'png') {
+          const dataUrl = this.canvas.exportScreenshotPNG(1600, 900);
+          const pngBytes = E.dataUrlToUint8Array(dataUrl);
+          this._downloadBlob(`${stamp}_preview.png`, new Blob([pngBytes], { type: 'image/png' }));
+          this.showToast('Exported Bridge Screenshot PNG (1600×900)');
         } else if (kind === 'csv-settings') {
           this._downloadText(`${stamp}_printing_settings.csv`, E.exportPrintingSettingsCSV(m, st), 'text/csv');
           this.showToast('Exported TPAC Printing Settings CSV');
@@ -936,19 +1050,60 @@
       });
 
       on('btn-export-step', 'click', () => this.exportFile('step'));
+      on('btn-export-zip', 'click', () => this.exportZipBundle());
+
       const exportMenu = document.getElementById('export-menu');
       const exportMoreBtn = document.getElementById('btn-export-more');
+      const zipMenu = document.getElementById('zip-menu');
+      const zipOptsBtn = document.getElementById('btn-zip-options');
+
+      const positionMenuUnder = (menu, anchorBtn) => {
+        if (!menu || !anchorBtn) return;
+        const rect = anchorBtn.getBoundingClientRect();
+        menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+        menu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
+      };
+
       on('btn-export-more', 'click', (e) => {
         e.stopPropagation();
+        if (zipMenu) zipMenu.classList.add('hidden');
         const willOpen = exportMenu.classList.contains('hidden');
-        if (willOpen && exportMoreBtn) {
-          const rect = exportMoreBtn.getBoundingClientRect();
-          exportMenu.style.top = `${Math.round(rect.bottom + 6)}px`;
-          exportMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
-        }
+        if (willOpen) positionMenuUnder(exportMenu, exportMoreBtn);
         exportMenu.classList.toggle('hidden');
       });
-      document.addEventListener('click', () => exportMenu.classList.add('hidden'));
+
+      on('btn-zip-options', 'click', (e) => {
+        e.stopPropagation();
+        exportMenu.classList.add('hidden');
+        const willOpen = zipMenu.classList.contains('hidden');
+        if (willOpen) positionMenuUnder(zipMenu, zipOptsBtn);
+        zipMenu.classList.toggle('hidden');
+        this._updateZipButtonLabel();
+      });
+
+      if (zipMenu) {
+        zipMenu.addEventListener('click', (e) => e.stopPropagation());
+        zipMenu.querySelectorAll('input[data-zip-item]').forEach(cb => {
+          cb.addEventListener('change', () => this._updateZipButtonLabel());
+        });
+      }
+      on('btn-zip-all', 'click', () => {
+        document.querySelectorAll('#zip-menu input[data-zip-item]').forEach(cb => { cb.checked = true; });
+        this._updateZipButtonLabel();
+      });
+      on('btn-zip-none', 'click', () => {
+        document.querySelectorAll('#zip-menu input[data-zip-item]').forEach(cb => { cb.checked = false; });
+        this._updateZipButtonLabel();
+      });
+      on('btn-zip-download-menu', 'click', () => {
+        if (zipMenu) zipMenu.classList.add('hidden');
+        this.exportZipBundle();
+      });
+
+      document.addEventListener('click', () => {
+        exportMenu.classList.add('hidden');
+        if (zipMenu) zipMenu.classList.add('hidden');
+      });
       exportMenu.querySelectorAll('button[data-export]').forEach(btn => {
         btn.addEventListener('click', () => { exportMenu.classList.add('hidden'); this.exportFile(btn.dataset.export); });
       });

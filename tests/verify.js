@@ -475,7 +475,44 @@ test('Smooth 0° -> negative bend crossing (no 334° pretzel), dual locks (cente
     `Hard 220° wrap cap must prevent >220° inversion even with Constrain Drag OFF, got ${pushBulb.path.corners[2].sweepDeg.toFixed(1)}°`);
 });
 
-// 14. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS
+// 14. Pure-JS ZIP Archive Packager Integrity (Headers, CRC-32, Binary PNG + UTF-8 CAD Files)
+test('ZIP bundle packager produces valid PKZIP archive with UTF-8 CAD files and binary PNG', () => {
+  const dsPoly = G.buildDesignSpacePolygon(C.DEFAULT_DESIGN_SPACE);
+  const spec = C.getNozzleSpec(6);
+  const bead = C.computeBeadFromNozzle(6, spec.ratio, 0.8, 'rounded');
+  const cNodes = G.polygonToCircleNodes(C.TEMPLATES.warrenTruss.build(C.DEFAULT_DESIGN_SPACE, bead.lw, bead.lw, 0.85), bead.lw);
+  const path = G.computeFilletedPath(cNodes, bead.lw, { clampForRender: false });
+  const union = BU.computeSolidUnion(path, bead.lw, { maxArcDeg: 8.0 });
+  const state = {
+    nozzleDiameter: 6, crossSectionType: 'rounded', lw: bead.lw, lh: bead.lh,
+    rMin: bead.lw, rMinMultiplier: 1.0, layerTimeSec: spec.layerTime,
+    stepoverFactor: 0.85, densityKgM3: 1128, maxMassKg: 2.0, numLayers: 21,
+  };
+  const pngStub = E.dataUrlToUint8Array('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+  const entries = [
+    { name: 'bridge.step', data: E.exportSTEP(path, bead.lw, 50, { name: 'zip_test', union }) },
+    { name: 'bridge_centerline.dxf', data: E.exportCenterlineDXF(path, dsPoly) },
+    { name: 'bridge_solid_outline.dxf', data: E.exportSolidOutlineDXF(path, bead.lw, dsPoly, { union }) },
+    { name: 'bridge_solid_outline_only.dxf', data: E.exportSolidOutlineDXF(path, bead.lw, null, { union, includeCenterline: false, includeDesignSpace: false }) },
+    { name: 'bridge.svg', data: E.exportSVG(path, bead.lw, dsPoly, { union }) },
+    { name: 'Transmare_rPP_30GF.sldmat', data: E.exportSLDMAT(state) },
+    { name: 'bridge_preview.png', data: pngStub },
+  ];
+  const zipBytes = E.buildZipBytes(entries);
+  const dv = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  // Local file header signature at byte 0: PK\x03\x04
+  assert.strictEqual(dv.getUint32(0, true), 0x04034b50, 'ZIP starts with local file header signature');
+  // End of Central Directory signature at byte len - 22: PK\x05\x06
+  const eocdOff = zipBytes.length - 22;
+  assert.strictEqual(dv.getUint32(eocdOff, true), 0x06054b50, 'ZIP ends with valid EOCD signature');
+  assert.strictEqual(dv.getUint16(eocdOff + 8, true), entries.length, 'EOCD entry count matches');
+  assert.strictEqual(dv.getUint16(eocdOff + 10, true), entries.length, 'EOCD total entry count matches');
+  // Central directory starts with PK\x01\x02
+  const cdOff = dv.getUint32(eocdOff + 16, true);
+  assert.strictEqual(dv.getUint32(cdOff, true), 0x02014b50, 'Central directory signature valid');
+});
+
+// 15. DOM ID Integrity, GitHub Pages Relative Assets & Right Sidebar Scroll CSS
 test('DOM IDs, GitHub Pages relative assets, and right sidebar scroll CSS', () => {
   const rootDir = path.resolve(__dirname, '..');
   const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');

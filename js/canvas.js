@@ -85,6 +85,114 @@
     }
 
     /**
+     * Render a crisp high-resolution PNG screenshot of the bridge design fitted cleanly
+     * inside a 1600x900 engineering frame with a summary title/metrics footer.
+     * Returns a `data:image/png;base64,...` string.
+     */
+    exportScreenshotPNG(width, height) {
+      const w = width || 1600;
+      const h = height || 900;
+      const footerH = 56;
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const offCtx = off.getContext('2d');
+
+      const saved = {
+        canvas: this.canvas,
+        ctx: this.ctx,
+        dpr: this.dpr,
+        scale: this.scale,
+        offsetX: this.offsetX,
+        offsetY: this.offsetY,
+        hover: this.hover,
+        activeSnap: this.activeSnap,
+        deadStopFeedback: this.deadStopFeedback,
+        drag: this.drag,
+        selectedNode: this.app.state.selectedNode,
+      };
+
+      try {
+        this.canvas = off;
+        this.ctx = offCtx;
+        this.dpr = 1;
+        this.hover = null;
+        this.activeSnap = null;
+        this.deadStopFeedback = null;
+        this.drag = null;
+        this.app.state.selectedNode = null;
+
+        const poly = this.app.computed.designSpacePoly;
+        if (poly && poly.length > 0) {
+          const b = G.getDesignSpaceBounds(poly);
+          const scaleX = (w - 180) / Math.max(100, b.width);
+          const scaleY = (h - footerH - 180) / Math.max(100, b.height + 60);
+          this.scale = G.clamp(Math.min(scaleX, scaleY), 0.25, 12);
+          this.offsetX = -((b.minX + b.maxX) * 0.5) * this.scale;
+          this.offsetY = ((b.minY + b.maxY) * 0.5 + 10) * this.scale - footerH * 0.5;
+        }
+
+        this.render();
+
+        // Crisp engineering title & metrics footer bar
+        const st = this.app.state;
+        const m = this.app.computed.metrics || {};
+        offCtx.save();
+        offCtx.setTransform(1, 0, 0, 1, 0, 0);
+        offCtx.fillStyle = '#111827';
+        offCtx.fillRect(0, h - footerH, w, footerH);
+        offCtx.strokeStyle = '#334155';
+        offCtx.lineWidth = 1.5;
+        offCtx.beginPath();
+        offCtx.moveTo(0, h - footerH);
+        offCtx.lineTo(w, h - footerH);
+        offCtx.stroke();
+
+        offCtx.fillStyle = '#f8fafc';
+        offCtx.font = '700 18px Inter, system-ui, sans-serif';
+        offCtx.textAlign = 'left';
+        offCtx.textBaseline = 'middle';
+        offCtx.fillText('TPAC bridge sidequest', 24, h - footerH * 0.5 - 8);
+
+        offCtx.fillStyle = '#94a3b8';
+        offCtx.font = '12px "JetBrains Mono", Consolas, monospace';
+        const ts = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+        offCtx.fillText(`2.5D LFAM r-PP 30GF · ${ts}`, 24, h - footerH * 0.5 + 12);
+
+        const massStr = Number.isFinite(m.massKg) ? `${m.massKg.toFixed(3)} / ${st.maxMassKg.toFixed(1)} kg` : '—';
+        const zStr = Number.isFinite(m.actualZHeightMm) ? `${m.actualZHeightMm.toFixed(1)} mm (${st.numLayers} layers)` : '—';
+        const lenStr = Number.isFinite(m.pathLengthMm) ? `${m.pathLengthMm.toFixed(0)} mm` : '—';
+        const rpmStr = Number.isFinite(m.rpmPct) ? `${m.rpmPct.toFixed(1)}% RPM` : '—';
+        const specLine = `Nozzle Ø${st.nozzleDiameter} mm · Lw ${st.lw.toFixed(2)} / Lh ${st.lh.toFixed(2)} mm · Z ${zStr} · Path ${lenStr} · Mass ${massStr} · ${rpmStr}`;
+
+        offCtx.fillStyle = '#e2e8f0';
+        offCtx.font = '600 13px "JetBrains Mono", Consolas, monospace';
+        offCtx.textAlign = 'right';
+        offCtx.fillText(specLine, w - 24, h - footerH * 0.5 - 6);
+
+        const okAll = !!(m.allOk);
+        offCtx.fillStyle = okAll ? '#4ade80' : '#fbbf24';
+        offCtx.font = '700 12px Inter, system-ui, sans-serif';
+        offCtx.fillText(okAll ? '✓ ALL REQUIREMENTS PASS' : '⚠ CHECK CONSTRAINTS', w - 24, h - footerH * 0.5 + 13);
+        offCtx.restore();
+
+        return off.toDataURL('image/png');
+      } finally {
+        this.canvas = saved.canvas;
+        this.ctx = saved.ctx;
+        this.dpr = saved.dpr;
+        this.scale = saved.scale;
+        this.offsetX = saved.offsetX;
+        this.offsetY = saved.offsetY;
+        this.hover = saved.hover;
+        this.activeSnap = saved.activeSnap;
+        this.deadStopFeedback = saved.deadStopFeedback;
+        this.drag = saved.drag;
+        this.app.state.selectedNode = saved.selectedNode;
+      }
+    }
+
+    /**
      * Get the active draggable handle position for corner `i` based on `state.handleMode`:
      * - 'curve'   : on-curve arc midpoint `corner.curvePt`
      * - 'center'  : arc center `(cx, cy)`

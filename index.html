@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=11">
-  <link rel="stylesheet" href="css/styles.css?v=11">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=12">
+  <link rel="stylesheet" href="css/styles.css?v=12">
 </head>
 <body>
   <div class="app-shell">
@@ -78,9 +78,33 @@
       <div class="toolbar-spacer"></div>
 
       <div class="toolbar-group export-bar">
-        <button id="btn-export-step" class="btn-primary" title="Export 3D watertight solid extruded to Z thickness (ISO-10303-21 AP214)">Export STEP (3D)</button>
+        <button id="btn-export-step" class="btn-primary" title="Export 3D watertight solid extruded to Z thickness (ISO-10303-21 AP214)">Export STEP</button>
+        <div class="split-btn dropdown">
+          <button id="btn-export-zip" class="btn-accent split-main" title="Download ZIP bundle with all selected CAD, settings, project &amp; screenshot files">Export ZIP</button>
+          <button id="btn-zip-options" class="btn-accent split-caret" title="Choose which files to include in the ZIP bundle">▾</button>
+          <div id="zip-menu" class="dropdown-menu zip-menu hidden">
+            <div class="zip-menu-header">
+              <span>Include in ZIP</span>
+              <div class="zip-quick-links">
+                <button type="button" id="btn-zip-all" class="zip-link-btn">All</button>
+                <button type="button" id="btn-zip-none" class="zip-link-btn">None</button>
+              </div>
+            </div>
+            <label class="zip-check"><input type="checkbox" data-zip-item="step" checked> <span>3D Solid STEP <small>(.step)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="dxf-centerline" checked> <span>Centerline DXF <small>(.dxf)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="dxf-solid" checked> <span>Solid Outline DXF — Full <small>(.dxf)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="dxf-solid-only" checked> <span>Solid Outline Only DXF <small>(.dxf)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="svg" checked> <span>SVG Vector 1:1 mm <small>(.svg)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="sldmat" checked> <span>SolidWorks Material <small>(.sldmat)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="csv-settings" checked> <span>Printing Settings <small>(.csv)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="json-save" checked> <span>Project File <small>(.json)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="png" checked> <span>Bridge Screenshot <small>(.png)</small></span></label>
+            <hr>
+            <button type="button" id="btn-zip-download-menu" class="btn-accent zip-download-btn">Download ZIP (9 files)</button>
+          </div>
+        </div>
         <div class="dropdown">
-          <button id="btn-export-more" class="btn-secondary">DXF / SVG / More ▾</button>
+          <button id="btn-export-more" class="btn-secondary">More ▾</button>
           <div id="export-menu" class="dropdown-menu hidden">
             <button data-export="dxf-centerline">
               <strong>Centerline DXF (TPAC Hand-In)</strong>
@@ -97,6 +121,10 @@
             <button data-export="svg">
               <strong>SVG Vector (1:1 mm)</strong>
               <small>Layered design space, bead &amp; centerline</small>
+            </button>
+            <button data-export="png">
+              <strong>Bridge Screenshot (.png)</strong>
+              <small>High-res 1600×900 snapshot with metrics</small>
             </button>
             <button data-export="sldmat">
               <strong>SolidWorks Material (.sldmat)</strong>
@@ -462,13 +490,13 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=11"></script>
-  <script src="js/geometry.js?v=11"></script>
-  <script src="js/constraints.js?v=11"></script>
-  <script src="js/booleanUnion.js?v=11"></script>
-  <script src="js/exporters.js?v=11"></script>
-  <script src="js/optimizer.js?v=11"></script>
-  <script src="js/canvas.js?v=11"></script>
-  <script src="js/app.js?v=11"></script>
+  <script src="js/constants.js?v=12"></script>
+  <script src="js/geometry.js?v=12"></script>
+  <script src="js/constraints.js?v=12"></script>
+  <script src="js/booleanUnion.js?v=12"></script>
+  <script src="js/exporters.js?v=12"></script>
+  <script src="js/optimizer.js?v=12"></script>
+  <script src="js/canvas.js?v=12"></script>
+  <script src="js/app.js?v=12"></script>
 </body>
 </html>

@@ -544,6 +544,151 @@
     ].join('\n');
   }
 
+  // =========================================================================
+  // 7. PURE-JS ZIP ARCHIVE PACKAGER (PKZIP 2.0 STORE, IEEE CRC-32, UTF-8)
+  // =========================================================================
+
+  const CRC32_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      tbl[n] = c >>> 0;
+    }
+    return tbl;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function encodeUtf8(str) {
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(str);
+    }
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(str, 'utf8'));
+    }
+    const out = [];
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (code < 0x80) out.push(code);
+      else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      else out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    }
+    return new Uint8Array(out);
+  }
+
+  function dataUrlToUint8Array(dataUrl) {
+    const comma = dataUrl.indexOf(',');
+    const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+    if (typeof atob === 'function') {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
+
+  /**
+   * Build a standard uncompressed (STORE) ZIP archive Uint8Array from
+   * `entries: Array<{ name: string, data: string | Uint8Array }>`.
+   * Compatible with Windows Explorer, macOS Archive Utility, 7-Zip, Python zipfile, etc.
+   */
+  function buildZipBytes(entries, nowDate) {
+    const dt = nowDate instanceof Date ? nowDate : new Date();
+    const dosTime = ((dt.getHours() & 0x1f) << 11) | ((dt.getMinutes() & 0x3f) << 5) | ((dt.getSeconds() >> 1) & 0x1f);
+    const dosDate = (((Math.max(1980, dt.getFullYear()) - 1980) & 0x7f) << 9) | (((dt.getMonth() + 1) & 0x0f) << 5) | (dt.getDate() & 0x1f);
+
+    const prepared = entries.map(e => {
+      const nameBytes = encodeUtf8(e.name);
+      const dataBytes = (e.data instanceof Uint8Array) ? e.data : encodeUtf8(String(e.data || ''));
+      return {
+        nameBytes,
+        dataBytes,
+        crc: crc32(dataBytes),
+        offset: 0,
+      };
+    });
+
+    let localTotal = 0;
+    let cdTotal = 0;
+    for (const p of prepared) {
+      p.offset = localTotal;
+      localTotal += 30 + p.nameBytes.length + p.dataBytes.length;
+      cdTotal += 46 + p.nameBytes.length;
+    }
+
+    const totalSize = localTotal + cdTotal + 22;
+    const out = new Uint8Array(totalSize);
+    const dv = new DataView(out.buffer);
+    let pos = 0;
+
+    // 1. Local file headers + file data
+    for (const p of prepared) {
+      dv.setUint32(pos, 0x04034b50, true);      // Local file header signature
+      dv.setUint16(pos + 4, 20, true);          // Version needed (2.0)
+      dv.setUint16(pos + 6, 0x0800, true);      // UTF-8 filename flag
+      dv.setUint16(pos + 8, 0, true);           // Compression method: 0 (STORE)
+      dv.setUint16(pos + 10, dosTime, true);    // Mod time
+      dv.setUint16(pos + 12, dosDate, true);    // Mod date
+      dv.setUint32(pos + 14, p.crc, true);      // CRC-32
+      dv.setUint32(pos + 18, p.dataBytes.length, true); // Compressed size
+      dv.setUint32(pos + 22, p.dataBytes.length, true); // Uncompressed size
+      dv.setUint16(pos + 26, p.nameBytes.length, true); // File name length
+      dv.setUint16(pos + 28, 0, true);          // Extra field length
+      pos += 30;
+      out.set(p.nameBytes, pos);
+      pos += p.nameBytes.length;
+      out.set(p.dataBytes, pos);
+      pos += p.dataBytes.length;
+    }
+
+    // 2. Central directory file headers
+    const cdStart = pos;
+    for (const p of prepared) {
+      dv.setUint32(pos, 0x02014b50, true);      // Central file header signature
+      dv.setUint16(pos + 4, 20, true);          // Version made by
+      dv.setUint16(pos + 6, 20, true);          // Version needed
+      dv.setUint16(pos + 8, 0x0800, true);      // UTF-8 filename flag
+      dv.setUint16(pos + 10, 0, true);          // Compression method: 0 (STORE)
+      dv.setUint16(pos + 12, dosTime, true);    // Mod time
+      dv.setUint16(pos + 14, dosDate, true);    // Mod date
+      dv.setUint32(pos + 16, p.crc, true);      // CRC-32
+      dv.setUint32(pos + 20, p.dataBytes.length, true); // Compressed size
+      dv.setUint32(pos + 24, p.dataBytes.length, true); // Uncompressed size
+      dv.setUint16(pos + 28, p.nameBytes.length, true); // File name length
+      dv.setUint16(pos + 30, 0, true);          // Extra field length
+      dv.setUint16(pos + 32, 0, true);          // File comment length
+      dv.setUint16(pos + 34, 0, true);          // Disk number start
+      dv.setUint16(pos + 36, 0, true);          // Internal file attrs
+      dv.setUint32(pos + 38, 0, true);          // External file attrs
+      dv.setUint32(pos + 42, p.offset, true);   // Relative offset of local header
+      pos += 46;
+      out.set(p.nameBytes, pos);
+      pos += p.nameBytes.length;
+    }
+
+    // 3. End of central directory record (EOCD)
+    dv.setUint32(pos, 0x06054b50, true);        // EOCD signature
+    dv.setUint16(pos + 4, 0, true);             // Disk number
+    dv.setUint16(pos + 6, 0, true);             // Start disk
+    dv.setUint16(pos + 8, prepared.length, true);  // Entries on disk
+    dv.setUint16(pos + 10, prepared.length, true); // Total entries
+    dv.setUint32(pos + 12, cdTotal, true);      // Central directory size
+    dv.setUint32(pos + 16, cdStart, true);      // Central directory offset
+    dv.setUint16(pos + 20, 0, true);            // Comment length
+
+    return out;
+  }
+
   const exportsObj = {
     exportSTEP,
     verifyStepManifold,
@@ -552,6 +697,8 @@
     exportSVG,
     exportPrintingSettingsCSV,
     exportSLDMAT,
+    buildZipBytes,
+    dataUrlToUint8Array,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
