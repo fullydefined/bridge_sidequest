@@ -38,8 +38,8 @@
         rMin: Number(bead.lw.toFixed(2)),
         stepoverFactor: C.ASSIGNMENT_LIMITS.stepoverDefault,
         symmetry: true,
-        deadStopRadius: true,
-        deadStopBox: true,
+        deadStopRadius: false,
+        deadStopBox: false,
 
         snapBox: true,
         snapStepover: true,
@@ -308,11 +308,15 @@
     flipBendSelectedNode() {
       const idx = this.state.selectedNode;
       if (idx === null) return;
+      if (this.state.nodes[idx].locked) {
+        this.showToast('Corner is locked (unlock first to flip bend)');
+        return;
+      }
       const nodes = K.cloneNodes(this.state.nodes);
       nodes[idx].turn = nodes[idx].turn === 1 ? -1 : 1;
       if (this.state.symmetry) {
         const m = K.analyzeSymmetry(nodes).mirrorMap[idx];
-        if (m >= 0 && m !== idx) nodes[m].turn = nodes[idx].turn;
+        if (m >= 0 && m !== idx && !nodes[m].locked) nodes[m].turn = nodes[idx].turn;
       }
       this.state.nodes = nodes;
       this.recomputeAll(true);
@@ -518,20 +522,6 @@
       box.innerHTML = opt.meetsMinWidth
         ? `<strong>Optimized Layers:</strong> <b>${opt.numLayers} layers</b> → Z = <b>${opt.zHeightMm.toFixed(2)} mm</b>, Extruded Mass = <b>${opt.massKg.toFixed(3)} kg</b> (≤ ${this.state.maxMassKg} kg).`
         : `<strong>Warning:</strong> Max layers within ${this.state.maxMassKg} kg is <b>${opt.numLayers}</b> (Z = ${opt.zHeightMm.toFixed(1)} mm &lt; 50 mm min). Shorten path length or choose a smaller nozzle!`;
-    }
-
-    runOptimizeNozzle() {
-      const res = O.optimizeNozzleAndLayers(this.state.nodes, this.computed.designSpacePoly, this.state);
-      const b = res.best;
-      if (!b) return;
-      this.applyNozzlePreset(b.diameter, true);
-
-      const box = document.getElementById('opt-result');
-      box.classList.remove('hidden');
-      box.innerHTML = res.foundValid
-        ? `<strong>Best Valid Nozzle:</strong> <b>Ø${b.diameter} mm</b> (${b.ratio}:1, k=0.80)<br>` +
-          `L<sub>w</sub> = <b>${b.lw.toFixed(2)} mm</b>, L<sub>h</sub> = <b>${b.lh.toFixed(2)} mm</b> · <b>${b.maxLayers} layers</b> → Z = <b>${b.zHeightMm.toFixed(1)} mm</b>, Mass = <b>${b.massKg.toFixed(3)} kg</b>, RPM = <b>${b.rpmPct.toFixed(1)}%</b>.`
-        : `<strong>Closest Nozzle:</strong> <b>Ø${b.diameter} mm</b> (Z = ${b.zHeightMm.toFixed(1)} mm, RPM = ${b.rpmPct.toFixed(1)}%). Adjust path length or corners to meet all limits.`;
     }
 
     openNozzleComparisonModal() {
@@ -835,7 +825,7 @@
         this.state.deadStopRadius = next;
         this.state.deadStopBox = next;
         this._syncInputsFromState();
-        this.showToast(next ? 'Dead Stop ON (hard stops at r_min & box)' : 'Dead Stop OFF (loose editing — use Fit to Rules anytime)');
+        this.showToast(next ? 'Constrain Drag ON (blocks dragging past r_min & design space)' : 'Constrain Drag OFF (free drag — use Fit to Rules anytime)');
       });
 
       on('btn-undo', 'click', () => this.undo());
@@ -1072,7 +1062,6 @@
       });
 
       on('btn-opt-layers', 'click', () => this.runOptimizeLayers());
-      on('btn-opt-nozzle', 'click', () => this.runOptimizeNozzle());
       on('btn-compare-nozzles', 'click', () => this.openNozzleComparisonModal());
       on('btn-close-nozzle-modal', 'click', () => document.getElementById('modal-nozzles').classList.add('hidden'));
       on('modal-nozzles', 'click', (e) => { if (e.target.id === 'modal-nozzles') e.target.classList.add('hidden'); });

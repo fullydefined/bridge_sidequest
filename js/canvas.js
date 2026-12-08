@@ -1087,10 +1087,10 @@
       const label = fb.reason === 'locked'
         ? 'LOCKED CORNER (PRESS L TO UNLOCK)'
         : fb.reason === 'min_radius'
-        ? 'DEAD STOP: MIN RADIUS'
+        ? 'LIMIT: MIN RADIUS / MAX BEND'
         : fb.reason === 'design_space'
-        ? 'DEAD STOP: BOX EDGE'
-        : 'DEAD STOP: SELF-CROSS';
+        ? 'LIMIT: DESIGN SPACE EDGE'
+        : 'LIMIT: SELF-CROSS';
       this._drawPill(ctx, s.x, s.y + 22, label, '#b45309', '#fef3c7');
     }
 

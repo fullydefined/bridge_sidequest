@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=8">
-  <link rel="stylesheet" href="css/styles.css?v=8">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=9">
+  <link rel="stylesheet" href="css/styles.css?v=9">
 </head>
 <body>
   <div class="app-shell">
@@ -49,9 +49,9 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="2" x2="12" y2="22" stroke-dasharray="3 2"/><polygon points="4,17 9,7 9,17"/><polygon points="20,17 15,7 15,17" fill="currentColor" fill-opacity="0.25"/></svg>
           <span>Symmetry X</span>
         </button>
-        <button id="btn-deadstop" class="btn-toggle active" title="Toggle Hard Dead-Stop ON/OFF (turn OFF for loose sculpting, then click Fit to Rules)">
+        <button id="btn-deadstop" class="btn-toggle" title="When ON, blocks dragging past the design space walls or minimum turning radius (OFF = free drag)">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><circle cx="12" cy="16" r="0.8" fill="currentColor"/></svg>
-          <span>Dead Stop</span>
+          <span>Constrain Drag</span>
         </button>
       </div>
 
@@ -313,9 +313,6 @@
               <button id="btn-opt-layers" class="btn-accent" title="Maximize integer layer count (Z stiffness) within max weight for the current nozzle">
                 Maximize Layers (Z) for 2.0 kg
               </button>
-              <button id="btn-opt-nozzle" class="btn-secondary" title="Automatically pick the best allowed TPAC nozzle (2–12 mm) and max layers for your current bridge">
-                Auto-Pick Best Nozzle + Layers
-              </button>
               <button id="btn-compare-nozzles" class="btn-secondary">
                 Compare All 5 Nozzles (2–12 mm)
               </button>
@@ -376,8 +373,8 @@
               <label class="checkbox-row"><input id="opt-snap-so" type="checkbox" checked><span>Snap Stepover (SO × L<sub>w</sub>)</span></label>
               <label class="checkbox-row"><input id="opt-snap-align" type="checkbox" checked><span>Ortho / Axis Alignment</span></label>
               <label class="checkbox-row"><input id="opt-snap-grid" type="checkbox"><span>Snap to 5 mm Grid</span></label>
-              <label class="checkbox-row"><input id="opt-deadstop-r" type="checkbox" checked><span>Dead Stop: Min Radius</span></label>
-              <label class="checkbox-row"><input id="opt-deadstop-box" type="checkbox" checked><span>Dead Stop: Design Space</span></label>
+              <label class="checkbox-row"><input id="opt-deadstop-r" type="checkbox"><span>Constrain Drag: Min Radius</span></label>
+              <label class="checkbox-row"><input id="opt-deadstop-box" type="checkbox"><span>Constrain Drag: Design Space</span></label>
               <hr class="span-all">
               <label class="checkbox-row"><input id="opt-show-solid" type="checkbox" checked><span>Merged 2D Solid Bead</span></label>
               <label class="checkbox-row"><input id="opt-show-cl" type="checkbox" checked><span>Centerline Path</span></label>
@@ -385,7 +382,7 @@
               <hr class="span-all">
               <div class="field-label">Canvas Annotations</div>
               <label class="checkbox-row"><input id="opt-show-adj" type="checkbox" checked><span>Overlap % &amp; 3+ Hotspot Warnings</span></label>
-              <label class="checkbox-row"><input id="opt-show-snap-badges" type="checkbox" checked><span>Snap &amp; Dead-Stop Badges</span></label>
+              <label class="checkbox-row"><input id="opt-show-snap-badges" type="checkbox" checked><span>Snap &amp; Limit Badges</span></label>
               <label class="checkbox-row"><input id="opt-show-corner-labels" type="checkbox" checked><span>Corner Angle &amp; Radius Tags</span></label>
               <label class="checkbox-row"><input id="opt-show-dims" type="checkbox" checked><span>Design Space Dimensions</span></label>
               <label class="checkbox-row"><input id="opt-show-rig" type="checkbox" checked><span>3-Point Rig &amp; 15 kN Load</span></label>
@@ -448,13 +445,13 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=8"></script>
-  <script src="js/geometry.js?v=8"></script>
-  <script src="js/constraints.js?v=8"></script>
-  <script src="js/booleanUnion.js?v=8"></script>
-  <script src="js/exporters.js?v=8"></script>
-  <script src="js/optimizer.js?v=8"></script>
-  <script src="js/canvas.js?v=8"></script>
-  <script src="js/app.js?v=8"></script>
+  <script src="js/constants.js?v=9"></script>
+  <script src="js/geometry.js?v=9"></script>
+  <script src="js/constraints.js?v=9"></script>
+  <script src="js/booleanUnion.js?v=9"></script>
+  <script src="js/exporters.js?v=9"></script>
+  <script src="js/optimizer.js?v=9"></script>
+  <script src="js/canvas.js?v=9"></script>
+  <script src="js/app.js?v=9"></script>
 </body>
 </html>

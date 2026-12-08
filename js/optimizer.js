@@ -97,29 +97,6 @@
   }
 
   /**
-   * Automatically pick the best allowed TPAC nozzle (2, 4, 6, 9, 12 mm) and optimal integer
-   * layer count for the current bridge path, strictly obeying:
-   * - Fixed k = 0.800 AND fixed TPAC table bead ratio Lw/Lh per nozzle
-   * - Mass <= maxMassKg, Z >= 50 mm, RPM <= 60%, and path valid inside design space!
-   * Among all fully valid nozzles, selects the one closest to target mass (maximizing structural volume).
-   */
-  function optimizeNozzleAndLayers(nodes, designSpacePoly, state) {
-    const rows = compareNozzles(nodes, designSpacePoly, state);
-    const validRows = rows.filter(r => r.overallOk);
-    if (validRows.length > 0) {
-      // Maximize structural stiffness proxy: largest bead width & mass closest to maxMassKg
-      validRows.sort((a, b) => (b.massKg * b.lw) - (a.massKg * a.lw));
-      return { best: validRows[0], all: rows, foundValid: true };
-    }
-    // Fallback: pick nozzle with fewest violations (preferring Z >= 50mm & geomOk)
-    const ranked = rows.slice().sort((a, b) => {
-      const score = (r) => (r.geomOk ? 4 : 0) + (r.widthOk ? 2 : 0) + (r.rpmOk ? 1 : 0);
-      return score(b) - score(a);
-    });
-    return { best: ranked[0], all: rows, foundValid: false };
-  }
-
-  /**
    * Optimize integer number of layers (Z height) for the current nozzle & path
    * to get as close as possible to <= targetMassKg (maximizing stiffness E*I ~ Z!).
    */
@@ -195,7 +172,6 @@
 
   const exportsObj = {
     computeMetrics,
-    optimizeNozzleAndLayers,
     optimizeLayersForWeight,
     compareNozzles,
   };

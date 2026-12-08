@@ -233,9 +233,9 @@
   }
 
   /**
-   * Reconcile corner turn signs smoothly across 0° (straight line) while PRESERVING >180° wraps!
-   * - If a corner had small sweep (<85°) and suddenly jumps to >275°, it crossed 0° (straight) -> flip turn!
-   * - If a corner had sweep >85° and grows past 180° (e.g. 170° -> 195° -> 240°), KEEP turn!
+   * Reconcile UNLOCKED corner turn signs smoothly across 0° (straight line) while PRESERVING >180° wraps!
+   * - LOCKED corners NEVER flip their turn sign!
+   * - Only flips an unlocked corner when it genuinely crosses flat 0° (prevDeg < 35° -> currDeg > 325°).
    */
   function reconcileTurns(prevNodes, candNodes, indicesToCheck, rMin) {
     const prevPath = G.computeFilletedPath(prevNodes, rMin, { clampForRender: true });
@@ -245,12 +245,13 @@
 
     for (const idx of indicesToCheck) {
       if (idx < 0 || idx >= out.length) continue;
+      if (out[idx].locked) continue; // Locked corners NEVER flip!
       const pc = prevPath.corners[idx];
       const cc = candPath.corners[idx];
       if (!pc || !cc || pc.degenerate || cc.degenerate) continue;
       const prevDeg = Math.abs(pc.sweep) * 180 / Math.PI;
       const currDeg = Math.abs(cc.sweep) * 180 / Math.PI;
-      if (prevDeg < 85 && currDeg > 275) {
+      if (prevDeg < 35 && currDeg > 325) {
         out[idx].turn = out[idx].turn === 1 ? -1 : 1;
         flipped = true;
       }
@@ -916,6 +917,76 @@
     return cand;
   }
 
+  /**
+   * Untangle self-crossing polygon edges via 2-opt reversal so scribbles become clean simple loops.
+   */
+  function untanglePolygonPoints(pts) {
+    const out = pts.map(p => ({ x: p.x, y: p.y }));
+    const n = out.length;
+    if (n < 4) return out;
+    for (let pass = 0; pass < 14; pass++) {
+      let swapped = false;
+      for (let i = 0; i < n; i++) {
+        const i2 = (i + 1) % n;
+        for (let j = i + 2; j < n; j++) {
+          if (i === 0 && j === n - 1) continue;
+          const j2 = (j + 1) % n;
+          if (G.segmentsIntersectProper(out[i], out[i2], out[j], out[j2], 1e-5)) {
+            let a = i2, b = j;
+            while (a < b) {
+              const tmp = out[a]; out[a] = out[b]; out[b] = tmp;
+              a++; b--;
+            }
+            swapped = true;
+          }
+        }
+      }
+      if (!swapped) break;
+    }
+    return out;
+  }
+
+  /**
+   * Clean a simplified freehand polygon before converting to circle-tangent nodes:
+   * - Removes crossings (2-opt untangle)
+   * - Removes micro-segments & spikes shorter than minSpacing so opposite-turn circles never collide
+   * - Removes nearly collinear redundant points
+   */
+  function cleanFreehandPolygon(rawPts, minSpacing) {
+    let pts = untanglePolygonPoints(rawPts);
+    for (let pass = 0; pass < 4; pass++) {
+      // Remove consecutive points closer than minSpacing
+      const dedup = [];
+      for (const p of pts) {
+        if (dedup.length === 0 || G.dist(dedup[dedup.length - 1], p) >= minSpacing) {
+          dedup.push(p);
+        }
+      }
+      if (dedup.length > 3 && G.dist(dedup[0], dedup[dedup.length - 1]) < minSpacing) {
+        dedup.pop();
+      }
+      if (dedup.length < 3) break;
+
+      // Remove nearly-collinear points (angle > 168°) or hairpin spikes (angle < 22°)
+      const pruned = [];
+      const m = dedup.length;
+      for (let i = 0; i < m; i++) {
+        const prev = dedup[(i - 1 + m) % m];
+        const curr = dedup[i];
+        const next = dedup[(i + 1) % m];
+        const u1 = G.normalize(G.sub(prev, curr));
+        const u2 = G.normalize(G.sub(next, curr));
+        const theta = Math.acos(G.clamp(G.dot(u1, u2), -1, 1));
+        if (m - (m - pruned.length) > 3 && (theta > (168 * Math.PI / 180) || theta < (22 * Math.PI / 180))) {
+          continue;
+        }
+        pruned.push(curr);
+      }
+      pts = untanglePolygonPoints(pruned.length >= 3 ? pruned : dedup);
+    }
+    return pts;
+  }
+
   function fitFreehandToClosestDesign(rawPts, ctx) {
     if (!rawPts || rawPts.length < 3) return null;
     // Freehand resolution: lower epsilon => more nodes & finer detail; higher epsilon => fewer smoother nodes
@@ -939,15 +1010,17 @@
       }
     }
 
-    const minPtGap = Math.max(3.0, Math.min(ctx.lw * 0.6, eps * 0.9));
-    const clean = [];
-    for (const p of simp) {
-      if (clean.length === 0 || G.dist(clean[clean.length - 1], p) > minPtGap) clean.push({ x: p.x, y: p.y });
-    }
-    if (clean.length > 2 && G.dist(clean[0], clean[clean.length - 1]) <= minPtGap) clean.pop();
+    // Untangle crossings & enforce minimum vertex spacing so scribbles never turn into 270° pretzels!
+    const minSpacing = Math.max(ctx.rMin * 1.35, ctx.lw * 1.25, eps * 1.1);
+    const clean = cleanFreehandPolygon(simp, minSpacing);
     if (clean.length < 3) return null;
 
-    let cNodes = G.polygonToCircleNodes(clean, ctx.rMin);
+    // Clamp polygon vertices safely inside design space BEFORE computing circle centers
+    const margin = ctx.lw * 0.5 + 0.8;
+    const clampedPoly = clean.map(p => projectPointInsideDesignSpace(p, ctx.designSpacePoly, ctx.designSpaceEdges, margin));
+    const simpleClamped = untanglePolygonPoints(clampedPoly);
+
+    let cNodes = G.polygonToCircleNodes(simpleClamped, ctx.rMin);
     if (ctx.symmetry) cNodes = enforceXSymmetry(cNodes, 'left', ctx.rMin);
     return fitDesignToRequirements(cNodes, ctx);
   }
@@ -1052,9 +1125,19 @@
         } else if (v.type === 'excessive_wrap') {
           const idx = v.index;
           if (!nodes[idx].locked) {
-            // Flip turn if wrapped almost 360°
-            nodes[idx].turn = nodes[idx].turn === 1 ? -1 : 1;
-            changed = true;
+            const cor = path.corners[idx];
+            // If wrapped >270° (flipped over), restore turn sign; if 220°..270°, nudge circle gently toward neighbors to open bend!
+            if (cor && cor.sweepDeg > 270) {
+              nodes[idx].turn = nodes[idx].turn === 1 ? -1 : 1;
+              changed = true;
+            } else {
+              const prev = nodes[(idx - 1 + nodes.length) % nodes.length];
+              const next = nodes[(idx + 1) % nodes.length];
+              const mid = { x: (prev.cx + next.cx) * 0.5, y: (prev.cy + next.cy) * 0.5 };
+              nodes[idx].cx = nodes[idx].cx * 0.82 + mid.x * 0.18;
+              nodes[idx].cy = nodes[idx].cy * 0.82 + mid.y * 0.18;
+              changed = true;
+            }
           }
         }
       }

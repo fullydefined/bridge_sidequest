@@ -435,7 +435,7 @@
     const primitives = [];
     let totalLength = 0;
     let minActualRadius = Infinity;
-    const maxWrapRad = (335 * Math.PI) / 180; // Allow >180° bends all the way up to 335°, block full 360° self-knots
+    const maxWrapRad = (220 * Math.PI) / 180; // Allow U-turns past 180° up to 220°, prevent 270°+ flip-overs
 
     for (let i = 0; i < n; i++) {
       const prevBt = bitangents[(i - 1 + n) % n];

@@ -106,31 +106,36 @@ test('All 3 starter templates pass radius, design space, hotspot, and STEP manif
   }
 });
 
-// 5. Corners CAN bend MORE than 180° (e.g., >210° teardrop/keyhole wrap!)
-test('Corners support >180° bends (e.g., 210°–250° bulbous wrap) cleanly with manifold STEP', () => {
+// 5. Corners CAN bend past 180° (up to ~220° max) and block 270° flip-overs!
+test('Corners support >180° bends (185°–220°) while blocking 270°+ flip-overs', () => {
   const dsPoly = G.buildDesignSpacePolygon(C.DEFAULT_DESIGN_SPACE);
   const lw = 10.0, rMin = 15.0;
-  // Bulbous/keyhole lobe at top center (0, 125) with radius 18mm:
-  // Path goes up right side -> around right lobe -> pinches inward to neck -> wraps >220° around top lobe -> down neck!
+  // Bulbous lobe at top center (0, 118) wrapping ~195°..215° (past 180° U-turn, under 220° cap!)
   const nodes = [
     { cx: -180, cy: 115, turn: -1 },
-    { cx:  -22, cy:  62, turn:  1 }, // tight left neck pinch (CCW)
-    { cx:    0, cy: 115, turn: -1, radius: 22 }, // TOP BULB: wraps >215° CW!!
-    { cx:   22, cy:  62, turn:  1 }, // tight right neck pinch (CCW)
+    { cx:  -26, cy:  58, turn:  1 }, // neck pinch (CCW)
+    { cx:    0, cy: 115, turn: -1, radius: 19 }, // TOP BULB: wraps ~200° CW!
+    { cx:   26, cy:  58, turn:  1 }, // neck pinch (CCW)
     { cx:  180, cy: 115, turn: -1 },
     { cx:  180, cy:  25, turn: -1 },
     { cx: -180, cy:  25, turn: -1 },
   ];
   const path = G.computeFilletedPath(nodes, rMin, { clampForRender: false });
-  assert.strictEqual(path.valid, true, 'Loop with >180° corner must be valid');
+  assert.strictEqual(path.valid, true, 'Loop with ~200° corner must be valid');
   assert.strictEqual(G.hasCenterlineSelfIntersection(path), false, 'Loop must not self-intersect');
   const topBulb = path.corners[2];
-  assert(topBulb.sweepDeg > 205, `Expected top bulb sweep > 205°, got ${topBulb.sweepDeg.toFixed(1)}°`);
+  assert(topBulb.sweepDeg > 185 && topBulb.sweepDeg <= 220,
+    `Expected top bulb sweep in (185°, 220°], got ${topBulb.sweepDeg.toFixed(1)}°`);
   const box = G.checkPathInsideDesignSpace(path, dsPoly, lw, 0.05);
   assert.strictEqual(box.inside, true, 'Loop with >180° bend fits inside design space');
   const union = BU.computeSolidUnion(path, lw, { maxArcDeg: 8.0 });
   const step = E.exportSTEP(path, lw, 50, { name: 'over180_bend', union });
   assert.strictEqual(E.verifyStepManifold(step).ok, true, '>180° bend STEP must be manifold');
+
+  // Verify extreme ~270° flip-over IS rejected by the 220° cap!
+  const extremeNodes = nodes.map((nd, i) => i === 2 ? { ...nd, turn: 1 } : nd);
+  const extremePath = G.computeFilletedPath(extremeNodes, rMin, { clampForRender: false });
+  assert.strictEqual(extremePath.valid, false, 'Flipped ~270° corner must be rejected by 220° max wrap cap');
 });
 
 // 6. On-Curve Snapped Corners STICK Permanently & Locked Nodes Never Move!
@@ -167,11 +172,12 @@ test('Snapped corner stays 100% glued to box wall when neighbor moves, and locke
   assert.strictEqual(tryMoveLocked.stopReason, 'locked');
   assert.strictEqual(tryMoveLocked.nodes[1].cy, nodes[1].cy);
 
-  // B. Drag UNLOCKED neighbor corner 2 freely -> corner 1 does NOT move by 0.000001 mm!
-  const moveNeighbor = K.solveVertexDrag(nodes, 2, { x: 80, y: 55 }, ctx, null);
-  assert.strictEqual(moveNeighbor.hitStop, false);
+  // B. Drag UNLOCKED neighbor corner 2 freely -> corner 1 does NOT move AND does NOT flip turn!
+  const moveNeighbor = K.solveVertexDrag(nodes, 2, { x: 80, y: 140 }, { ...ctx, looseMode: true }, null);
   approx(moveNeighbor.nodes[1].cx, nodes[1].cx, 1e-9, 'Snapped corner X stayed 100% glued');
   approx(moveNeighbor.nodes[1].cy, nodes[1].cy, 1e-9, 'Snapped corner Y stayed 100% glued');
+  assert.strictEqual(moveNeighbor.nodes[1].turn, nodes[1].turn, 'Locked corner MUST NEVER flip its bend direction!');
+  assert.strictEqual(moveNeighbor.nodes[1].locked, true, 'Locked corner MUST stay locked!');
   approx(moveNeighbor.nodes[1].cy + rMin + lw / 2, 150.0, 1e-6, 'Outer bead STILL 100% flush at 150.0 mm');
 });
 
@@ -305,16 +311,18 @@ test('Freehand sketch & Fit-to-Rules auto-adds helper nodes around reflex corner
     designSpacePoly: dsPoly, designSpaceEdges: dsEdges,
   };
 
-  // A. Freehand rough stroke protruding outside box
+  // A. Messy self-crossing freehand scribble protruding outside box -> untangles cleanly with NO >220° bends!
   const rawFreehand = [
     { x: 0, y: 168 }, { x: -120, y: 156 }, { x: -355, y: 144 },
-    { x: -350, y: -8 }, { x: -200, y: -62 }, { x: -80, y: -42 }, { x: 0, y: 80 },
+    { x: -350, y: -8 }, { x: -240, y: 50 }, { x: -280, y: -30 }, // intentional crossing scribble!
+    { x: -200, y: -62 }, { x: -80, y: -42 }, { x: 0, y: 80 },
   ];
   const fh = K.fitFreehandToClosestDesign(rawFreehand, ctx);
   assert(fh && fh.nodes && fh.nodes.length >= 4);
   const fp = G.computeFilletedPath(fh.nodes, rMin, { clampForRender: false });
   const fb = G.checkPathInsideDesignSpace(fp, dsPoly, lw, 0.08);
-  assert.strictEqual(fp.valid, true, 'Freehand fitted loop satisfies r_min');
+  assert.strictEqual(fp.valid, true, 'Freehand fitted loop satisfies r_min & <=220° wrap cap');
+  assert.strictEqual(G.hasCenterlineSelfIntersection(fp), false, 'Freehand scribble untangled with zero self-crossings');
   assert.strictEqual(fb.inside, true, `Freehand fitted loop inside design space (minClearance=${fb.minClearance.toFixed(2)})`);
   assert.strictEqual(E.verifyStepManifold(E.exportSTEP(fp, lw, 50, { name: 'freehand' })).ok, true);
 
@@ -350,11 +358,6 @@ test('Weight optimizers (Layers & Line Width) and 5-nozzle comparator', () => {
   const optLayers = O.optimizeLayersForWeight(path, state, 2.0);
   assert(optLayers.massKg <= 2.0 && optLayers.massKg > 1.85);
   assert(optLayers.zHeightMm >= 50);
-
-  const optNozzle = O.optimizeNozzleAndLayers(cNodes, dsPoly, state);
-  assert.strictEqual(optNozzle.foundValid, true, 'Auto-pick nozzle finds a valid TPAC nozzle');
-  assert(optNozzle.best.massKg <= 2.001 && optNozzle.best.zHeightMm >= 50 && optNozzle.best.rpmPct <= 60,
-    'Auto-picked nozzle satisfies mass <= 2 kg, Z >= 50 mm, RPM <= 60%');
 
   // Verify SolidWorks .sldmat material library XML export
   const sldmat = E.exportSLDMAT(state);
