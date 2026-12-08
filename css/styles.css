@@ -224,8 +224,11 @@ button, select, input {
 .dropdown-menu {
   position: fixed;
   top: 50px;
-  right: 12px;
-  width: 248px;
+  left: 8px;
+  width: 268px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -266,12 +269,12 @@ button, select, input {
 .split-caret {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  border-left: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.24);
   padding: 0 7px;
   min-width: 24px;
 }
 .zip-menu {
-  width: 268px;
+  width: 280px;
   padding: 8px;
   gap: 2px;
 }

@@ -1049,7 +1049,6 @@
         this.showToast('Cleared workspace (use Freehand, Draw, Templates, or Ctrl+Z to undo)');
       });
 
-      on('btn-export-step', 'click', () => this.exportFile('step'));
       on('btn-export-zip', 'click', () => this.exportZipBundle());
 
       const exportMenu = document.getElementById('export-menu');
@@ -1060,25 +1059,39 @@
       const positionMenuUnder = (menu, anchorBtn) => {
         if (!menu || !anchorBtn) return;
         const rect = anchorBtn.getBoundingClientRect();
-        menu.style.top = `${Math.round(rect.bottom + 6)}px`;
-        menu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
+        const pad = 8;
+        menu.style.right = 'auto';
+        const menuW = menu.offsetWidth || 276;
+        const menuH = menu.offsetHeight || 360;
+        let left = rect.right - menuW;
+        if (left < pad) left = rect.left;
+        left = Math.max(pad, Math.min(left, window.innerWidth - menuW - pad));
+        let top = rect.bottom + 6;
+        if (top + menuH > window.innerHeight - pad) {
+          top = Math.max(pad, window.innerHeight - menuH - pad);
+        }
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+        menu.style.maxHeight = `${Math.max(180, window.innerHeight - top - pad)}px`;
       };
 
       on('btn-export-more', 'click', (e) => {
         e.stopPropagation();
         if (zipMenu) zipMenu.classList.add('hidden');
         const willOpen = exportMenu.classList.contains('hidden');
-        if (willOpen) positionMenuUnder(exportMenu, exportMoreBtn);
         exportMenu.classList.toggle('hidden');
+        if (willOpen) positionMenuUnder(exportMenu, exportMoreBtn);
       });
 
       on('btn-zip-options', 'click', (e) => {
         e.stopPropagation();
         exportMenu.classList.add('hidden');
         const willOpen = zipMenu.classList.contains('hidden');
-        if (willOpen) positionMenuUnder(zipMenu, zipOptsBtn);
         zipMenu.classList.toggle('hidden');
-        this._updateZipButtonLabel();
+        if (willOpen) {
+          this._updateZipButtonLabel();
+          positionMenuUnder(zipMenu, zipOptsBtn);
+        }
       });
 
       if (zipMenu) {
