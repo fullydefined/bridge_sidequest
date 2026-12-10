@@ -12,6 +12,7 @@
   const K = root.BridgeCAD.Constraints;
   const BU = root.BridgeCAD.BooleanUnion;
   const E = root.BridgeCAD.Exporters;
+  const A1 = root.BridgeCAD.GcodeA1;
   const O = root.BridgeCAD.Optimizer;
   const FEM = root.BridgeCAD.FEM;
   const BridgeCanvas = root.BridgeCAD.BridgeCanvas;
@@ -101,6 +102,8 @@
       this.historyIndex = -1;
       this._toastTimer = null;
       this.templateCatalog = [];
+      this.a1Settings = A1 ? { ...A1.DEFAULT_A1_SETTINGS } : {};
+      this._a1ManualScale = false;
 
       this.computed.designSpacePoly = G.buildDesignSpacePolygon(this.state.designSpace);
       this.computed.designSpaceEdges = G.buildDesignSpaceEdges(this.computed.designSpacePoly);
@@ -1159,6 +1162,14 @@
             data: JSON.stringify({ version: 2, state: st }, null, 2),
           });
         }
+        if (selected.includes('gcode-a1') && A1) {
+          const effA1 = this._getEffectiveA1Settings();
+          const { gcode } = A1.generateA1Gcode(this.computed.path, st, effA1);
+          entries.push({
+            name: `${stamp}_BambuA1_PLA.gcode`,
+            data: gcode,
+          });
+        }
         if (selected.includes('png')) {
           const dataUrl = this.canvas.exportScreenshotPNG(1600, 900);
           entries.push({
@@ -1185,6 +1196,14 @@
       const m = this.computed.metrics;
       const stamp = this.getExportStamp();
       try {
+        if (kind === 'gcode-a1') {
+          this.exportA1Gcode('gcode');
+          return;
+        }
+        if (kind === 'gcode-a1-3mf') {
+          this.exportA1Gcode('3mf');
+          return;
+        }
         if (kind === 'sldmat') {
           const sldmat = E.exportSLDMAT(st);
           this._downloadText(`${stamp}_Transmare_rPP_30GF.sldmat`, sldmat, 'application/xml');
@@ -1231,6 +1250,145 @@
       } catch (err) {
         console.error(err);
         this.showToast(`Export failed: ${err.message}`);
+      }
+    }
+
+    _getEffectiveA1Settings() {
+      if (!A1) return {};
+      const opts = { ...this.a1Settings };
+      const path = this.computed && this.computed.path;
+      if (!this._a1ManualScale && path && path.primitives && path.primitives.length > 0) {
+        const rec = A1.computeRecommendedScale(path, this.state, A1.DEFAULT_A1_SETTINGS.targetLineWidthMm);
+        opts.targetLineWidthMm = Number(rec.lineWidthMm.toFixed(2));
+        opts.scale = rec.scale;
+      } else {
+        const bridgeLw = Math.max(0.5, this.state.lw || 10.0);
+        opts.scale = (opts.targetLineWidthMm || 2.0) / bridgeLw;
+      }
+      return opts;
+    }
+
+    _updateA1MenuUI() {
+      if (!A1) return;
+      const menu = document.getElementById('a1-menu');
+      if (!menu || menu.classList.contains('hidden')) return;
+
+      const setVal = (id, v) => {
+        const el = document.getElementById(id);
+        if (el && document.activeElement !== el) el.value = v;
+      };
+      const setText = (id, txt, cls) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = txt;
+        if (cls !== undefined) el.className = cls;
+      };
+
+      const eff = this._getEffectiveA1Settings();
+      const path = this.computed && this.computed.path;
+      const hasPath = !!(path && path.primitives && path.primitives.length >= 3);
+
+      let plan = null;
+      if (hasPath) {
+        try {
+          plan = A1.buildScaledLoopAndApproach(path, this.state, eff);
+        } catch (err) {
+          plan = null;
+        }
+      }
+
+      const activeLw = plan ? plan.telemetry.lwPrintMm : (eff.targetLineWidthMm || 2.0);
+      const activeScalePct = plan ? (plan.telemetry.scale * 100) : ((eff.scale || 0.15) * 100);
+      const activeLayers = plan ? plan.telemetry.numLayers : (eff.numLayersOverride || 18);
+
+      setVal('a1-lw', activeLw.toFixed(2));
+      setVal('a1-scale-pct', activeScalePct.toFixed(1));
+      setVal('a1-lh', Number(eff.layerHeightMm || 0.4).toFixed(2));
+      setVal('a1-speed', Number(eff.printSpeedMmS || 8).toFixed(0));
+      setVal('a1-zmode', eff.zMode || 'spiral');
+      const autoZEl = document.getElementById('a1-auto-z');
+      const layersEl = document.getElementById('a1-layers');
+      if (autoZEl) autoZEl.checked = eff.autoZScale !== false;
+      if (layersEl) {
+        layersEl.disabled = eff.autoZScale !== false;
+        if (document.activeElement !== layersEl) layersEl.value = activeLayers;
+      }
+      setVal('a1-approach', Math.round(eff.approachLengthMm !== undefined ? eff.approachLengthMm : 40));
+      setVal('a1-flow', Number(eff.flowRatio || 1.0).toFixed(2));
+      setVal('a1-nozzle-temp', Math.round(eff.nozzleTempC || 220));
+      setVal('a1-bed-temp', Math.round(eff.bedTempC !== undefined ? eff.bedTempC : 65));
+      setVal('a1-fan-pct', Math.round(eff.fanPct !== undefined ? eff.fanPct : 80));
+      setVal('a1-bed-type', eff.bedType || 'Textured PEI Plate');
+
+      const banner = document.getElementById('a1-fit-banner');
+      if (plan) {
+        const t = plan.telemetry;
+        setText('a1-val-dims', `${t.scaledSpanMm.toFixed(1)}×${t.scaledHeightMm.toFixed(1)} mm`, t.fitsBed ? 'good' : 'bad');
+        setText('a1-val-z', `${t.actualZMm.toFixed(1)} mm (${t.numLayers}L)`, '');
+        setText('a1-val-scale', `${(t.scale * 100).toFixed(1)}% (1:${t.scaleDenom.toFixed(1)})`, '');
+        const flowCls = t.volumetricFlowMm3S > 18 ? 'bad' : (t.volumetricFlowMm3S > 12 ? 'warn' : 'good');
+        setText('a1-val-flow', `${t.volumetricFlowMm3S.toFixed(1)} mm³/s`, flowCls);
+        setText('a1-val-time', A1.formatDuration(t.totalEstimatedTimeSec), '');
+        setText('a1-val-weight', `${t.totalWeightG.toFixed(1)} g (${(t.totalFilamentMm / 1000).toFixed(2)} m)`, '');
+
+        if (banner) {
+          if (!t.fitsBed) {
+            banner.className = 'a1-fit-banner bad';
+            banner.textContent = 'Exceeds A1 256×256 plate — click Auto-Fit or lower Lw';
+          } else if (t.volumetricFlowMm3S > 18) {
+            banner.className = 'a1-fit-banner warn';
+            banner.textContent = `High flow (${t.volumetricFlowMm3S.toFixed(1)} mm³/s) — reduce speed for cleaner lines`;
+          } else {
+            banner.className = 'a1-fit-banner ok';
+            banner.textContent = `Fits A1 256×256 plate · 0 retracts · ${t.approachLengthMm > 0 ? t.approachLengthMm.toFixed(0) + ' mm prime tail' : 'no prime tail'}`;
+          }
+        }
+      } else {
+        ['a1-val-dims', 'a1-val-z', 'a1-val-scale', 'a1-val-flow', 'a1-val-time', 'a1-val-weight'].forEach(id => setText(id, '—', ''));
+        if (banner) {
+          banner.className = 'a1-fit-banner warn';
+          banner.textContent = 'Draw a closed bridge loop to preview on A1 plate';
+        }
+      }
+
+      const prevCanvas = document.getElementById('a1-preview-canvas');
+      if (prevCanvas) {
+        const ctx = prevCanvas.getContext('2d');
+        A1.drawBedPreview(ctx, prevCanvas.width, prevCanvas.height, plan);
+      }
+    }
+
+    exportA1Gcode(format) {
+      if (!A1) {
+        this.showToast('Bambu A1 G-code module not loaded');
+        return;
+      }
+      if (!this.state.nodes || this.state.nodes.length < 3 || !this.computed.path || !this.computed.path.primitives.length) {
+        this.showToast('Draw a closed bridge loop before exporting Bambu A1 G-code');
+        return;
+      }
+      try {
+        const eff = this._getEffectiveA1Settings();
+        const stamp = this.getExportStamp();
+        const lwTag = `Lw${eff.targetLineWidthMm.toFixed(1)}mm`;
+        const lhTag = `Lh${Number(eff.layerHeightMm || 0.4).toFixed(2)}mm`;
+
+        if (format === '3mf') {
+          const { bytes, plan } = A1.generateA1Gcode3MF(this.computed.path, this.state, { ...eff, name: stamp });
+          const t = plan.telemetry;
+          const fname = `${stamp}_BambuA1_${lwTag}_${lhTag}.gcode.3mf`;
+          this._downloadBlob(fname, new Blob([bytes], { type: 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml' }));
+          this.showToast(`Exported Bambu A1 .gcode.3mf (${t.scaledSpanMm.toFixed(0)}×${t.scaledHeightMm.toFixed(0)}×${t.actualZMm.toFixed(1)} mm, ${t.numLayers}L, ~${A1.formatDuration(t.totalEstimatedTimeSec)})`);
+        } else {
+          const { gcode, plan } = A1.generateA1Gcode(this.computed.path, this.state, eff);
+          const t = plan.telemetry;
+          const fname = `${stamp}_BambuA1_${lwTag}_${lhTag}_PLA.gcode`;
+          this._downloadText(fname, gcode, 'text/plain');
+          this.showToast(`Exported Bambu A1 .gcode (${t.scaledSpanMm.toFixed(0)}×${t.scaledHeightMm.toFixed(0)}×${t.actualZMm.toFixed(1)} mm, ${t.numLayers}L, 0 retracts, ~${A1.formatDuration(t.totalEstimatedTimeSec)})`);
+        }
+      } catch (err) {
+        console.error(err);
+        this.showToast(`Bambu A1 export failed: ${err.message}`);
       }
     }
 
@@ -1432,6 +1590,7 @@
       setPill('chk-rpm', m.checks.rpmOk);
 
       this._updateNodeInspector();
+      this._updateA1MenuUI();
     }
 
     _bindUI() {
@@ -1503,11 +1662,14 @@
         this.state.projectName = e.target.value;
       });
       on('btn-export-zip', 'click', () => this.exportZipBundle());
+      on('btn-export-a1', 'click', () => this.exportA1Gcode('gcode'));
 
       const exportMenu = document.getElementById('export-menu');
       const exportMoreBtn = document.getElementById('btn-export-more');
       const zipMenu = document.getElementById('zip-menu');
       const zipOptsBtn = document.getElementById('btn-zip-options');
+      const a1Menu = document.getElementById('a1-menu');
+      const a1OptsBtn = document.getElementById('btn-a1-options');
 
       const positionMenuUnder = (menu, anchorBtn) => {
         if (!menu || !anchorBtn) return;
@@ -1531,6 +1693,7 @@
       on('btn-export-more', 'click', (e) => {
         e.stopPropagation();
         if (zipMenu) zipMenu.classList.add('hidden');
+        if (a1Menu) a1Menu.classList.add('hidden');
         const willOpen = exportMenu.classList.contains('hidden');
         exportMenu.classList.toggle('hidden');
         if (willOpen) positionMenuUnder(exportMenu, exportMoreBtn);
@@ -1539,12 +1702,133 @@
       on('btn-zip-options', 'click', (e) => {
         e.stopPropagation();
         exportMenu.classList.add('hidden');
+        if (a1Menu) a1Menu.classList.add('hidden');
         const willOpen = zipMenu.classList.contains('hidden');
         zipMenu.classList.toggle('hidden');
         if (willOpen) {
           this._updateZipButtonLabel();
           positionMenuUnder(zipMenu, zipOptsBtn);
         }
+      });
+
+      on('btn-a1-options', 'click', (e) => {
+        e.stopPropagation();
+        exportMenu.classList.add('hidden');
+        if (zipMenu) zipMenu.classList.add('hidden');
+        if (!a1Menu) return;
+        const willOpen = a1Menu.classList.contains('hidden');
+        a1Menu.classList.toggle('hidden');
+        if (willOpen) {
+          this._updateA1MenuUI();
+          positionMenuUnder(a1Menu, a1OptsBtn);
+        }
+      });
+
+      if (a1Menu) {
+        a1Menu.addEventListener('click', (e) => e.stopPropagation());
+      }
+      on('a1-lw', 'input', (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v) || v <= 0.2) return;
+        this._a1ManualScale = true;
+        this.a1Settings.targetLineWidthMm = G.clamp(v, 0.4, 5.0);
+        this._updateA1MenuUI();
+      });
+      on('a1-scale-pct', 'input', (e) => {
+        const pct = parseFloat(e.target.value);
+        if (!Number.isFinite(pct) || pct <= 0.5) return;
+        this._a1ManualScale = true;
+        const bridgeLw = Math.max(0.5, this.state.lw || 10.0);
+        this.a1Settings.targetLineWidthMm = G.clamp((pct / 100) * bridgeLw, 0.4, 5.0);
+        this._updateA1MenuUI();
+      });
+      on('a1-lh', 'input', (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v) || v < 0.1) return;
+        this.a1Settings.layerHeightMm = G.clamp(v, 0.12, 0.80);
+        this._updateA1MenuUI();
+      });
+      on('a1-speed', 'input', (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v) || v < 1) return;
+        this.a1Settings.printSpeedMmS = G.clamp(v, 1.5, 60);
+        this._updateA1MenuUI();
+      });
+      on('a1-zmode', 'change', (e) => {
+        this.a1Settings.zMode = e.target.value === 'planar' ? 'planar' : 'spiral';
+        this._updateA1MenuUI();
+      });
+      on('a1-auto-z', 'change', (e) => {
+        this.a1Settings.autoZScale = e.target.checked;
+        if (!e.target.checked) {
+          const layersEl = document.getElementById('a1-layers');
+          if (layersEl) this.a1Settings.numLayersOverride = Math.max(1, Math.round(parseFloat(layersEl.value) || 18));
+        }
+        this._updateA1MenuUI();
+      });
+      on('a1-layers', 'input', (e) => {
+        const v = Math.round(parseFloat(e.target.value));
+        if (!Number.isFinite(v) || v < 1) return;
+        this.a1Settings.autoZScale = false;
+        this.a1Settings.numLayersOverride = G.clamp(v, 1, 500);
+        this._updateA1MenuUI();
+      });
+      on('a1-approach', 'input', (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v) || v < 0) return;
+        this.a1Settings.approachLengthMm = G.clamp(v, 0, 100);
+        this._updateA1MenuUI();
+      });
+      on('a1-flow', 'input', (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v) || v < 0.4) return;
+        this.a1Settings.flowRatio = G.clamp(v, 0.5, 1.6);
+        this._updateA1MenuUI();
+      });
+      on('a1-nozzle-temp', 'input', (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v)) return;
+        this.a1Settings.nozzleTempC = G.clamp(Math.round(v), 170, 290);
+        this._updateA1MenuUI();
+      });
+      on('a1-bed-temp', 'input', (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v)) return;
+        this.a1Settings.bedTempC = G.clamp(Math.round(v), 0, 100);
+        this._updateA1MenuUI();
+      });
+      on('a1-fan-pct', 'input', (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v)) return;
+        this.a1Settings.fanPct = G.clamp(Math.round(v), 0, 100);
+        this._updateA1MenuUI();
+      });
+      on('a1-bed-type', 'change', (e) => {
+        this.a1Settings.bedType = e.target.value || 'Textured PEI Plate';
+        this._updateA1MenuUI();
+      });
+      on('btn-a1-fit', 'click', () => {
+        if (!A1 || !this.computed.path) return;
+        const rec = A1.computeRecommendedScale(this.computed.path, this.state, 2.0);
+        this._a1ManualScale = false;
+        this.a1Settings.targetLineWidthMm = Number(rec.lineWidthMm.toFixed(2));
+        this._updateA1MenuUI();
+        this.showToast(`Auto-fit for Bambu A1: Lw=${rec.lineWidthMm.toFixed(2)} mm (${(rec.scale * 100).toFixed(1)}% scale)`);
+      });
+      on('btn-a1-reset', 'click', () => {
+        if (!A1) return;
+        this.a1Settings = { ...A1.DEFAULT_A1_SETTINGS };
+        this._a1ManualScale = false;
+        this._updateA1MenuUI();
+        this.showToast('Reset Bambu A1 FullControl settings to defaults');
+      });
+      on('btn-a1-dl-gcode', 'click', () => {
+        if (a1Menu) a1Menu.classList.add('hidden');
+        this.exportA1Gcode('gcode');
+      });
+      on('btn-a1-dl-3mf', 'click', () => {
+        if (a1Menu) a1Menu.classList.add('hidden');
+        this.exportA1Gcode('3mf');
       });
 
       if (zipMenu) {
@@ -1569,6 +1853,7 @@
       document.addEventListener('click', () => {
         exportMenu.classList.add('hidden');
         if (zipMenu) zipMenu.classList.add('hidden');
+        if (a1Menu) a1Menu.classList.add('hidden');
       });
       exportMenu.querySelectorAll('button[data-export]').forEach(btn => {
         btn.addEventListener('click', () => { exportMenu.classList.add('hidden'); this.exportFile(btn.dataset.export); });

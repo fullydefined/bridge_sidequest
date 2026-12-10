@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=18">
-  <link rel="stylesheet" href="css/styles.css?v=18">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=19">
+  <link rel="stylesheet" href="css/styles.css?v=19">
 </head>
 <body>
   <div class="app-shell">
@@ -93,14 +93,137 @@
             <label class="zip-check"><input type="checkbox" data-zip-item="sldmat"> <span>SolidWorks Material <small>(.sldmat)</small></span></label>
             <label class="zip-check"><input type="checkbox" data-zip-item="csv-settings" checked> <span>Printing Settings <small>(.csv)</small></span></label>
             <label class="zip-check"><input type="checkbox" data-zip-item="json-save" checked> <span>Project File <small>(.json)</small></span></label>
+            <label class="zip-check"><input type="checkbox" data-zip-item="gcode-a1"> <span>Bambu A1 G-code <small>(.gcode)</small></span></label>
             <label class="zip-check"><input type="checkbox" data-zip-item="png" checked> <span>Bridge Screenshot <small>(.png)</small></span></label>
             <hr>
             <button type="button" id="btn-zip-download-menu" class="btn-accent zip-download-btn">Download ZIP (4 files)</button>
           </div>
         </div>
+        <div class="split-btn dropdown">
+          <button id="btn-export-a1" class="btn-a1 split-main" title="Export scaled FullControl single-line G-code for Bambu Lab A1 (.gcode)">Bambu A1</button>
+          <button id="btn-a1-options" class="btn-a1 split-caret" title="Configure Bambu Lab A1 scale, line width, layer height, speed &amp; priming approach path">▾</button>
+          <div id="a1-menu" class="dropdown-menu a1-menu hidden">
+            <div class="zip-menu-header">
+              <span>Bambu Lab A1 · FullControl</span>
+              <div class="zip-quick-links">
+                <button type="button" id="btn-a1-fit" class="zip-link-btn" title="Auto-fit line width &amp; scale to A1 256×256 bed">Auto-Fit</button>
+                <button type="button" id="btn-a1-reset" class="zip-link-btn" title="Reset A1 print settings to defaults">Reset</button>
+              </div>
+            </div>
+
+            <div class="a1-preview-row">
+              <canvas id="a1-preview-canvas" width="150" height="150" title="Top-down preview on Bambu Lab A1 256×256 mm build plate (amber = snip-off priming tail)"></canvas>
+              <div class="a1-metrics">
+                <div class="a1-metric">
+                  <span>Footprint</span>
+                  <strong id="a1-val-dims">—</strong>
+                </div>
+                <div class="a1-metric">
+                  <span>Z Height</span>
+                  <strong id="a1-val-z">—</strong>
+                </div>
+                <div class="a1-metric">
+                  <span>Scale</span>
+                  <strong id="a1-val-scale">—</strong>
+                </div>
+                <div class="a1-metric">
+                  <span>Flow Q</span>
+                  <strong id="a1-val-flow">—</strong>
+                </div>
+                <div class="a1-metric">
+                  <span>Est. Time</span>
+                  <strong id="a1-val-time">—</strong>
+                </div>
+                <div class="a1-metric">
+                  <span>PLA</span>
+                  <strong id="a1-val-weight">—</strong>
+                </div>
+              </div>
+            </div>
+            <div id="a1-fit-banner" class="a1-fit-banner ok">Fits A1 256×256 mm plate · Zero retractions</div>
+
+            <div class="a1-form-grid">
+              <label title="Printed bead width on A1 (0.4 mm nozzle over-extrusion). Scale auto-couples so Lw_print = Scale × Lw_bridge.">
+                <span>Line Width L<sub>w</sub> (mm)</span>
+                <input id="a1-lw" type="number" step="0.1" min="0.5" max="4.0" value="2.0">
+              </label>
+              <label title="Geometric scale factor (coupled 1:1 to Line Width so adjacent overlaps stay faithful)">
+                <span>Scale (%)</span>
+                <input id="a1-scale-pct" type="number" step="0.5" min="2" max="100" value="13.6">
+              </label>
+              <label title="Layer height on A1 (recommended 0.30–0.50 mm for slow thick FullControl lines)">
+                <span>Layer Height L<sub>h</sub> (mm)</span>
+                <input id="a1-lh" type="number" step="0.02" min="0.16" max="0.60" value="0.40">
+              </label>
+              <label title="Extrusion movement speed (slow = smooth, uniform thick beads; Layer 1 runs at 75%)">
+                <span>Speed (mm/s)</span>
+                <input id="a1-speed" type="number" step="1" min="2" max="40" value="8">
+              </label>
+              <label title="Continuous spiral ramps Z smoothly across each loop; Planar steps Z gently over 6 mm with zero retractions">
+                <span>Z Mode (No Retract)</span>
+                <select id="a1-zmode">
+                  <option value="spiral" selected>Continuous Spiral</option>
+                  <option value="planar">Planar Layers</option>
+                </select>
+              </label>
+              <label title="Number of layers (Auto-Z matches full-scale bridge height × scale)">
+                <div class="a1-inline-label">
+                  <span>Layers</span>
+                  <span class="a1-auto-chk"><input id="a1-auto-z" type="checkbox" checked> Auto Z</span>
+                </div>
+                <input id="a1-layers" type="number" step="1" min="1" max="500" value="18" disabled>
+              </label>
+              <label title="Exterior priming tail on Layer 1 to stabilize nozzle pressure before entering bridge (snip off after printing)">
+                <span>Approach Tail (mm)</span>
+                <input id="a1-approach" type="number" step="5" min="0" max="80" value="40">
+              </label>
+              <label title="Extrusion flow multiplier (1.00 = exact stadium area)">
+                <span>Flow Ratio</span>
+                <input id="a1-flow" type="number" step="0.02" min="0.60" max="1.40" value="1.00">
+              </label>
+            </div>
+
+            <div class="a1-form-grid three-col">
+              <label title="Hotend temperature for PLA on A1 (220–230°C works nicely for thick extrusion)">
+                <span>Nozzle (°C)</span>
+                <input id="a1-nozzle-temp" type="number" step="5" min="180" max="260" value="220">
+              </label>
+              <label title="Heatbed temperature (65°C for Textured PEI Plate)">
+                <span>Bed (°C)</span>
+                <input id="a1-bed-temp" type="number" step="5" min="0" max="90" value="65">
+              </label>
+              <label title="Part cooling fan speed from Layer 2 onward (OFF on Layer 1)">
+                <span>Fan (%)</span>
+                <input id="a1-fan-pct" type="number" step="10" min="0" max="100" value="80">
+              </label>
+            </div>
+
+            <label class="a1-plate-row" title="Build plate Z offset preset (Textured PEI adds G29.1 Z-0.02 squish matching A1 profile)">
+              <span>Build Plate</span>
+              <select id="a1-bed-type">
+                <option value="Textured PEI Plate" selected>Textured PEI Plate (Z-0.02)</option>
+                <option value="Smooth PEI Plate">Smooth PEI / Cool Plate (Z 0.00)</option>
+              </select>
+            </label>
+
+            <div class="a1-export-actions">
+              <button type="button" id="btn-a1-dl-gcode" class="btn-a1 a1-action-btn">Download .gcode (A1)</button>
+              <button type="button" id="btn-a1-dl-3mf" class="btn-secondary a1-action-btn" title="Sliced Bambu Studio plate archive with MD5 &amp; preview thumbnail">Download .gcode.3mf</button>
+            </div>
+          </div>
+        </div>
         <div class="dropdown">
           <button id="btn-export-more" class="btn-secondary">More Export Options ▾</button>
           <div id="export-menu" class="dropdown-menu hidden">
+            <button data-export="gcode-a1">
+              <strong>Bambu Lab A1 G-code (.gcode)</strong>
+              <small>Scaled FullControl single-line PLA print (0.4 mm nozzle)</small>
+            </button>
+            <button data-export="gcode-a1-3mf">
+              <strong>Bambu Lab A1 Plate (.gcode.3mf)</strong>
+              <small>Ready for Bambu Studio / A1 with MD5 &amp; thumbnail</small>
+            </button>
+            <hr>
             <button data-export="step">
               <strong>3D Solid STEP (.step)</strong>
               <small>Watertight mid-plane solid (ISO-10303-21 AP214)</small>
@@ -577,15 +700,16 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=18"></script>
-  <script src="js/geometry.js?v=18"></script>
-  <script src="js/constraints.js?v=18"></script>
-  <script src="js/booleanUnion.js?v=18"></script>
-  <script src="js/exporters.js?v=18"></script>
-  <script src="js/optimizer.js?v=18"></script>
-  <script src="js/fem.js?v=18"></script>
-  <script src="js/canvas.js?v=18"></script>
-  <script src="templates/manifest.js?v=18"></script>
-  <script src="js/app.js?v=18"></script>
+  <script src="js/constants.js?v=19"></script>
+  <script src="js/geometry.js?v=19"></script>
+  <script src="js/constraints.js?v=19"></script>
+  <script src="js/booleanUnion.js?v=19"></script>
+  <script src="js/exporters.js?v=19"></script>
+  <script src="js/gcodeA1.js?v=19"></script>
+  <script src="js/optimizer.js?v=19"></script>
+  <script src="js/fem.js?v=19"></script>
+  <script src="js/canvas.js?v=19"></script>
+  <script src="templates/manifest.js?v=19"></script>
+  <script src="js/app.js?v=19"></script>
 </body>
 </html>

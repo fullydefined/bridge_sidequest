@@ -12,6 +12,7 @@ const G = require('../js/geometry.js');
 const K = require('../js/constraints.js');
 const BU = require('../js/booleanUnion.js');
 const E = require('../js/exporters.js');
+const A1 = require('../js/gcodeA1.js');
 const O = require('../js/optimizer.js');
 const FEM = require('../js/fem.js');
 
@@ -660,6 +661,143 @@ test('DOM IDs, GitHub Pages relative assets, and right sidebar scroll CSS', () =
   assert(/\.sidebar\s*\{[^}]*overflow-y:\s*auto/.test(css));
   assert(/\.sidebar\s*\{[^}]*min-height:\s*0/.test(css));
   assert(/\.panel\s*\{[^}]*flex-shrink:\s*0/.test(css));
+});
+
+// 18. Bambu Lab A1 FullControl G-code & .gcode.3mf Exporter Verification
+test('Bambu Lab A1 FullControl G-code: scaling, extrusion math, exterior prime tail, zero retracts & .gcode.3mf', () => {
+  const rootDir = path.resolve(__dirname, '..');
+
+  // A. Pure-JS MD5 verification (RFC 1321 + actual reference Disc_PLA_6m44s.gcode if present)
+  assert.strictEqual(A1.md5HexUpper(Buffer.from('')), 'D41D8CD98F00B204E9800998ECF8427E');
+  assert.strictEqual(A1.md5HexUpper(Buffer.from('abc')), '900150983CD24FB0D6963F7D28E17F72');
+  const discGcodePath = path.join(rootDir, 'gcode', 'Disc_PLA_6m44s.gcode');
+  if (fs.existsSync(discGcodePath)) {
+    const discBytes = fs.readFileSync(discGcodePath);
+    assert.strictEqual(A1.md5HexUpper(discBytes), '7B237F18A46A916396F69F66E8623CA2',
+      'Pure-JS MD5 must exactly match BambuStudio plate_1.gcode.md5');
+  }
+
+  // B. Stadium cross-section area matches Disc_PLA_6m44s.gcode (Lw=0.5, Lh=0.2, flow=0.98 -> E/ds=0.03725)
+  const refArea = A1.computeStadiumArea(0.5, 0.2);
+  const filArea = Math.PI * (1.75 / 2) ** 2;
+  approx((refArea / filArea) * 0.98, 0.03725, 0.0001, 'BambuStudio stadium E/ds match');
+
+  // C. Test on the actual default v10_optimized (9 mm nozzle, Z=51.38 mm) template in both Spiral and Planar modes
+  const defTpl = JSON.parse(fs.readFileSync(path.join(rootDir, 'templates', 'v10_optimized_N9mm_Z51.38mm (default).json'), 'utf8'));
+  const st = defTpl.state;
+  const pathObj = G.computeFilletedPath(st.nodes, st.rMin, { clampForRender: true });
+
+  for (const zMode of ['spiral', 'planar']) {
+    const rec = A1.computeRecommendedScale(pathObj, st, 2.0);
+    approx(rec.lineWidthMm, 2.0, 0.01, '9mm nozzle bridge scales cleanly to 2.0 mm Lw on A1');
+
+    const { gcode, plan } = A1.generateA1Gcode(pathObj, st, {
+      targetLineWidthMm: rec.lineWidthMm,
+      layerHeightMm: 0.40,
+      printSpeedMmS: 8.0,
+      zMode,
+      approachLengthMm: 40.0,
+    });
+    const t = plan.telemetry;
+
+    assert(!gcode.includes('NaN') && !gcode.includes('Infinity') && !gcode.includes('undefined'),
+      `A1 G-code (${zMode}) must contain zero NaN/Infinity/undefined`);
+    assert.strictEqual(t.fitsBed, true, `A1 G-code (${zMode}) fits inside 256x256 bed`);
+    assert(t.volumetricFlowMm3S > 2 && t.volumetricFlowMm3S < 12,
+      `Expected gentle volumetric flow 2..12 mm^3/s, got ${t.volumetricFlowMm3S.toFixed(2)}`);
+    approx(t.actualZMm, t.bridgeFullZMm * t.scale, 0.41, `Scaled Z matches true scale within 1 layer (${zMode})`);
+
+    // Exterior approach path strictly below bridgeMinY (y < P0.y) except at final connection P0
+    const p0 = plan.loopPts[0];
+    assert(plan.approachPts.length >= 3, 'Approach priming path has multiple smooth points');
+    const appEnd = plan.approachPts[plan.approachPts.length - 1];
+    approx(appEnd.x, p0.x, 1e-6, 'Approach ends smoothly at loop start P0.x');
+    approx(appEnd.y, p0.y, 1e-6, 'Approach ends smoothly at loop start P0.y');
+    for (let i = 0; i < plan.approachPts.length - 1; i++) {
+      assert(plan.approachPts[i].y < p0.y - 1e-3,
+        `Approach point ${i} must stay strictly outside/below bridge (y=${plan.approachPts[i].y.toFixed(2)} < ${p0.y.toFixed(2)})`);
+    }
+
+    // Parse EVERY G1 line between continuous extrusion start (; FEATURE: Skirt) and (; Bridge extrusion complete)
+    // Verify: ZERO negative E retractions, ZERO travel jumps, strictly monotonic Z, all XY inside 256x256!
+    const lines = gcode.split('\n');
+    const startIdx = lines.findIndex(l => l.trim() === '; FEATURE: Skirt');
+    const endIdx = lines.findIndex(l => l.startsWith('; Bridge extrusion complete'));
+    assert(startIdx > 100 && endIdx > startIdx, 'Valid continuous extrusion section markers');
+
+    let extrudeMoves = 0;
+    let prevZ = 0.40;
+    let sumE = 0;
+    for (let li = startIdx; li < endIdx; li++) {
+      const line = lines[li].trim();
+      assert(!line.includes('timelapse_record_flag') && !line.includes('g39_3rd_layer_detect_flag'),
+        'No timelapse or head-wrap off-part detours inside continuous bridge print');
+      if (line.startsWith('G1 ') || line.startsWith('G0 ')) {
+        const xm = /X(-?[\d.]+)/.exec(line);
+        const ym = /Y(-?[\d.]+)/.exec(line);
+        const zm = /Z(-?[\d.]+)/.exec(line);
+        const em = /E(-?[\d.]+)/.exec(line);
+        if (em) {
+          const ev = parseFloat(em[1]);
+          assert(ev > 0, `ZERO retractions allowed during bridge print (found E${ev} at line ${li})`);
+          sumE += ev;
+          extrudeMoves++;
+        } else {
+          // Only feedrate-only G1 F... lines may omit E during continuous print!
+          assert(!xm && !ym && !zm, `No non-extruding XY/Z travel moves allowed during bridge print (line ${li}: ${line})`);
+        }
+        if (xm) {
+          const xv = parseFloat(xm[1]);
+          assert(xv >= 4 && xv <= 252, `X=${xv} inside A1 bed`);
+        }
+        if (ym) {
+          const yv = parseFloat(ym[1]);
+          assert(yv >= 4 && yv <= 252, `Y=${yv} inside A1 bed`);
+        }
+        if (zm) {
+          const zv = parseFloat(zm[1]);
+          assert(zv >= prevZ - 1e-4, `Z must progress monotonically (${zv} >= ${prevZ})`);
+          prevZ = zv;
+        }
+      }
+    }
+    assert(extrudeMoves > 500, `Expected >500 continuous extrusion moves, got ${extrudeMoves}`);
+    approx(prevZ, t.actualZMm, 0.01, `Final Z reached exact scaled height (${zMode})`);
+    approx(sumE, t.totalFilamentMm, 0.5, `Summed relative E matches header filament length (${zMode})`);
+
+    // Adaptive G29 bed leveling matches first-layer bbox
+    const g29Line = lines.find(l => l.trim().startsWith('G29 A1 '));
+    assert(g29Line && g29Line.includes(`X${plan.firstLayerBbox.minX.toFixed(3)}`),
+      'G29 A1 adaptive bed leveling uses actual scaled bridge bounding box');
+  }
+
+  // D. Auto-scale gracefully fits ALL 5 TPAC nozzles (including 2 mm nozzle where Lw=2.85 clamps to bed!)
+  for (const d of [2, 4, 6, 9, 12]) {
+    const spec = C.getNozzleSpec(d);
+    const bead = C.computeBeadFromNozzle(d, spec.ratio, 0.8, 'rounded');
+    const cNodes = G.polygonToCircleNodes(C.TEMPLATES.warrenTruss.build(C.DEFAULT_DESIGN_SPACE, bead.lw, bead.lw, 0.85), bead.lw);
+    const p = G.computeFilletedPath(cNodes, bead.lw, { clampForRender: true });
+    const mockState = { lw: bead.lw, lh: bead.lh, numLayers: Math.ceil(50 / bead.lh) };
+    const rec = A1.computeRecommendedScale(p, mockState, 2.0);
+    const { plan } = A1.generateA1Gcode(p, mockState, { targetLineWidthMm: rec.lineWidthMm });
+    assert.strictEqual(plan.telemetry.fitsBed, true, `Auto-scaled ${d}mm nozzle bridge fits cleanly on A1 bed`);
+  }
+
+  // E. .gcode.3mf archive integrity check
+  const pkg = A1.generateA1Gcode3MF(pathObj, st, { name: 'v10_A1_test' });
+  assert(pkg.bytes instanceof Uint8Array && pkg.bytes.length > 5000);
+  assert.strictEqual(pkg.bytes[0], 0x50);
+  assert.strictEqual(pkg.bytes[1], 0x4b);
+  const pkgStr = Buffer.from(pkg.bytes).toString('latin1');
+  for (const reqEntry of [
+    '[Content_Types].xml', '_rels/.rels', '3D/3dmodel.model',
+    'Metadata/plate_1.gcode', 'Metadata/plate_1.gcode.md5',
+    'Metadata/plate_1.json', 'Metadata/slice_info.config', 'Metadata/model_settings.config',
+  ]) {
+    assert(pkgStr.includes(reqEntry), `.gcode.3mf missing ${reqEntry}`);
+  }
+  assert(pkgStr.includes('printer_model_id" value="N2S"'), '.gcode.3mf identifies Bambu Lab A1 (N2S)');
+  assert(pkgStr.includes(pkg.md5), '.gcode.3mf embeds exact plate_1.gcode MD5 checksum');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);
