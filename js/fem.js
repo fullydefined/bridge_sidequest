@@ -450,11 +450,23 @@
     const elemUx = includeField ? new Float32Array(outCount) : null;
     const elemUy = includeField ? new Float32Array(outCount) : null;
     const elemVm = includeField ? new Float32Array(outCount) : null;
+    const elemTxy = includeField ? new Float32Array(outCount) : null;
+    const elemTauMax = includeField ? new Float32Array(outCount) : null;
 
     const cStress = E / (1 - nu * nu);
     const inv2h = 0.5 / h;
     let maxVmAll = 0, maxVmBody = 0;
     let maxVmPt = { x: 0, y: 0 };
+    let maxTxyAll = 0, maxTxyBody = 0, maxTxySigned = 0;
+    let maxTxyPt = { x: 0, y: 0 };
+    let maxTauMaxAll = 0, maxTauMaxBody = 0;
+    let maxTauMaxPt = { x: 0, y: 0 };
+    let maxTxyNearSupport = 0, maxTauNearSupport = 0;
+    let supportShearPt = null;
+
+    const topExclR = Math.max(12, loadHalfWidth + 4);
+    const supEdgeHalfW = supportContactHalfW + h * 1.1;
+    const supEdgeTolY = h * 1.15;
 
     for (let e = 0; e < nElems; e++) {
       const n0 = elemNodes[4 * e], n1 = elemNodes[4 * e + 1], n2 = elemNodes[4 * e + 2], n3 = elemNodes[4 * e + 3];
@@ -463,6 +475,7 @@
       const u2x = u[2*n2], u2y = u[2*n2+1];
       const u3x = u[2*n3], u3y = u[2*n3+1];
 
+      // Exact Barlow superconvergent center-point strain & plane-stress tensor
       const ex  = (-u0x + u1x + u2x - u3x) * inv2h;
       const ey  = (-u0y - u1y + u2y + u3y) * inv2h;
       const gxy = (-u0y + u1y + u2y - u3y - u0x - u1x + u2x + u3x) * inv2h;
@@ -471,11 +484,35 @@
       const txy = cStress * 0.5 * (1 - nu) * gxy;
       const vm  = Math.sqrt(Math.max(0, sx * sx - sx * sy + sy * sy + 3 * txy * txy));
 
+      // Principal stresses & true 3D Tresca max shear in plane stress (sigma_3 = 0)
+      const sAvg = 0.5 * (sx + sy);
+      const tauInPlane = Math.hypot(0.5 * (sx - sy), txy);
+      const s1 = sAvg + tauInPlane;
+      const s2 = sAvg - tauInPlane;
+      const tauMax = Math.max(tauInPlane, 0.5 * Math.abs(s1), 0.5 * Math.abs(s2));
+      const absTxy = Math.abs(txy);
+
       const cx = (nodeX[n0] + nodeX[n2]) * 0.5;
       const cy = (nodeY[n0] + nodeY[n2]) * 0.5;
+
       if (vm > maxVmAll) maxVmAll = vm;
-      if (Math.hypot(cx, cy - topY) > Math.max(12, loadHalfWidth + 4)) {
+      if (absTxy > maxTxyAll) maxTxyAll = absTxy;
+      if (tauMax > maxTauMaxAll) maxTauMaxAll = tauMax;
+
+      // Exclude only singular top-roller line & single bottom BC edge row from peak body metrics
+      const nearTopRoller = Math.hypot(cx, cy - topY) <= topExclR;
+      const distToSupX = Math.abs(Math.abs(cx) - supportHalfSpan);
+      const onSupEdgeRow = distToSupX <= supEdgeHalfW && (cy - rightSup.shelfY) <= supEdgeTolY;
+      const inBody = !nearTopRoller && !onSupEdgeRow;
+
+      if (inBody) {
         if (vm > maxVmBody) { maxVmBody = vm; maxVmPt = { x: cx, y: cy }; }
+        if (absTxy > maxTxyBody) { maxTxyBody = absTxy; maxTxySigned = txy; maxTxyPt = { x: cx, y: cy }; }
+        if (tauMax > maxTauMaxBody) { maxTauMaxBody = tauMax; maxTauMaxPt = { x: cx, y: cy }; }
+        if (distToSupX <= 45.0) {
+          if (absTxy > maxTxyNearSupport) { maxTxyNearSupport = absTxy; supportShearPt = { x: cx, y: cy }; }
+          if (tauMax > maxTauNearSupport) maxTauNearSupport = tauMax;
+        }
       }
 
       if (includeField) {
@@ -486,6 +523,8 @@
         elemUx[e] = avgUx;
         elemUy[e] = avgUy;
         elemVm[e] = vm;
+        elemTxy[e] = txy;
+        elemTauMax[e] = tauMax;
         if (useHalf) {
           const em = nElems + e;
           elemCx[em] = -cx;
@@ -493,13 +532,18 @@
           elemUx[em] = -avgUx;
           elemUy[em] = avgUy;
           elemVm[em] = vm;
+          elemTxy[em] = -txy;      // Anti-symmetric across X = 0
+          elemTauMax[em] = tauMax; // Symmetric across X = 0
         }
       }
     }
 
     const stiffnessKnPerMm = (totalForceN / 1000) / Math.max(1e-6, topCenterDisp);
     const flexLimit = C.MATERIAL_DEFAULT.maxFlexuralStressMPa || 98.9;
+    const shearLimit = C.MATERIAL_DEFAULT.maxShearStressMPa || 38.9;
     const safetyFactor = maxVmBody > 1e-3 ? (flexLimit / maxVmBody) : 99;
+    const shearSafetyFactor = maxTauMaxBody > 1e-3 ? (shearLimit / maxTauMaxBody) : 99;
+    const xyShearSafetyFactor = maxTxyBody > 1e-3 ? (shearLimit / maxTxyBody) : 99;
 
     return {
       ok: true,
@@ -523,6 +567,19 @@
       maxVmBody,
       maxVmPt,
       safetyFactor,
+      maxTxyAll,
+      maxTxyBody,
+      maxTxySigned,
+      maxTxyPt,
+      maxTauMaxAll,
+      maxTauMaxBody,
+      maxTauMaxPt,
+      maxTxyNearSupport,
+      maxTauNearSupport,
+      supportShearPt,
+      shearLimitMPa: shearLimit,
+      shearSafetyFactor,
+      xyShearSafetyFactor,
       supCount: totalSupCount,
       loadCount: loadNodes.length,
       topY,
@@ -532,6 +589,8 @@
       elemUx,
       elemUy,
       elemVm,
+      elemTxy,
+      elemTauMax,
     };
   }
 
@@ -879,10 +938,76 @@
     return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
   }
 
+  /**
+   * Diverging signed-shear colormap for tau_xy:
+   * t = 0.0 (-max): vivid cyan/blue | t = 0.5 (0 MPa): neutral slate | t = 1.0 (+max): vivid orange/red.
+   */
+  function shearDivergingColorRGB(t) {
+    const x = G.clamp(t, 0, 1);
+    const stops = [
+      [0.00, [ 14, 165, 233]], // bright cyan-blue (-max)
+      [0.25, [ 37,  99, 235]], // deep blue (-half)
+      [0.50, [ 30,  41,  59]], // neutral dark slate (0 MPa)
+      [0.75, [234,  88,  12]], // orange (+half)
+      [1.00, [239,  68,  68]], // bright red (+max)
+    ];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const [t0, c0] = stops[i];
+      const [t1, c1] = stops[i + 1];
+      if (x <= t1 || i === stops.length - 2) {
+        const f = G.clamp((x - t0) / Math.max(1e-6, t1 - t0), 0, 1);
+        return [
+          Math.round(c0[0] + f * (c1[0] - c0[0])),
+          Math.round(c0[1] + f * (c1[1] - c0[1])),
+          Math.round(c0[2] + f * (c1[2] - c0[2])),
+        ];
+      }
+    }
+    return [30, 41, 59];
+  }
+
+  /**
+   * Sample FEM element stress & displacement at world coordinates (wx, wy).
+   * Returns null if outside the meshed solid footprint.
+   */
+  function sampleFemAtPoint(fem, wx, wy, defScale) {
+    if (!fem || !fem.ok || !fem.elemCx || !fem.elemVm) return null;
+    const ds = Number.isFinite(defScale) ? defScale : 0;
+    const halfH = fem.h * 0.65;
+    const n = fem.elemCx.length;
+    let bestIdx = -1;
+    let bestD2 = halfH * halfH * 2;
+    for (let i = 0; i < n; i++) {
+      const ex = fem.elemCx[i] + ds * fem.elemUx[i];
+      const ey = fem.elemCy[i] + ds * fem.elemUy[i];
+      const dx = wx - ex;
+      const dy = wy - ey;
+      if (Math.abs(dx) <= halfH && Math.abs(dy) <= halfH) {
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx < 0) return null;
+    return {
+      cx: fem.elemCx[bestIdx],
+      cy: fem.elemCy[bestIdx],
+      ux: fem.elemUx[bestIdx],
+      uy: fem.elemUy[bestIdx],
+      vm: fem.elemVm[bestIdx],
+      txy: fem.elemTxy ? fem.elemTxy[bestIdx] : 0,
+      tauMax: fem.elemTauMax ? fem.elemTauMax[bestIdx] : 0,
+    };
+  }
+
   const exportsObj = {
     solveBridgeFEM,
     createStiffnessOptimizer,
     stressColorRGB,
+    shearDivergingColorRGB,
+    sampleFemAtPoint,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

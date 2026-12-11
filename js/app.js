@@ -64,6 +64,7 @@
         showCentroid: true,
 
         showFemHeatmap: true,
+        femFieldMode: 'vm', // 'vm' | 'tau_max' | 'tau_xy'
         femModulusMPa: C.MATERIAL_DEFAULT.flexuralModulusMPa, // 4953 MPa (COMSOL-calibrated)
         femMeshMm: 2.0,
         femLoadKN: C.ASSIGNMENT_LIMITS.loadForceKN,
@@ -698,7 +699,7 @@
         return null;
       }
       try {
-        this._femWorker = new Worker('js/femWorker.js?v=18');
+        this._femWorker = new Worker('js/femWorker.js?v=22');
         this._femWorker.onmessage = (e) => this._onFemWorkerMessage(e.data);
         this._femWorker.onerror = (err) => {
           console.warn('FEM Worker fallback:', err.message);
@@ -764,6 +765,8 @@
       const dispSub = document.getElementById('val-fem-disp-sub');
       const stressEl = document.getElementById('val-fem-stress');
       const sfEl = document.getElementById('val-fem-sf');
+      const shearEl = document.getElementById('val-fem-shear');
+      const shearSub = document.getElementById('val-fem-shear-sub');
       const stiffEl = document.getElementById('val-fem-stiff');
       const metaEl = document.getElementById('val-fem-meta');
       if (!dispEl) return;
@@ -774,6 +777,8 @@
         if (dispSub) { dispSub.textContent = fem && fem.error ? 'Check geometry' : 'Click Simulate'; dispSub.className = 'fem-sub'; }
         if (stressEl) stressEl.textContent = '—';
         if (sfEl) { sfEl.textContent = 'SF vs 98.9 MPa'; sfEl.className = 'fem-sub'; }
+        if (shearEl) shearEl.textContent = '—';
+        if (shearSub) { shearSub.textContent = 'SF vs 38.9 MPa'; shearSub.className = 'fem-sub'; }
         if (stiffEl) stiffEl.textContent = '—';
         if (metaEl) metaEl.textContent = '2D Plane Stress';
         return;
@@ -799,6 +804,28 @@
         sfEl.textContent = `SF ${fem.safetyFactor.toFixed(2)}× (flex)`;
         sfEl.className = `fem-sub ${fem.safetyFactor >= 1.25 ? 'good' : fem.safetyFactor >= 1.0 ? 'warn' : 'bad'}`;
       }
+      if (shearEl) {
+        const mode = this.state.femFieldMode || 'vm';
+        if (mode === 'tau_xy' && Number.isFinite(fem.maxTxyBody)) {
+          shearEl.textContent = `${fem.maxTxyBody.toFixed(1)} MPa`;
+        } else if (Number.isFinite(fem.maxTauMaxBody)) {
+          shearEl.textContent = `${fem.maxTauMaxBody.toFixed(1)} MPa`;
+        } else {
+          shearEl.textContent = '—';
+        }
+      }
+      if (shearSub && Number.isFinite(fem.shearSafetyFactor)) {
+        const mode = this.state.femFieldMode || 'vm';
+        if (mode === 'tau_xy') {
+          const sfXY = fem.xyShearSafetyFactor || fem.shearSafetyFactor;
+          shearSub.textContent = `|τ_xy| · SF ${sfXY.toFixed(2)}×`;
+          shearSub.className = `fem-sub ${sfXY >= 1.25 ? 'good' : sfXY >= 1.0 ? 'warn' : 'bad'}`;
+        } else {
+          const xyStr = Number.isFinite(fem.maxTxyBody) ? `τ_xy ${fem.maxTxyBody.toFixed(1)} · ` : '';
+          shearSub.textContent = `${xyStr}SF ${fem.shearSafetyFactor.toFixed(2)}×`;
+          shearSub.className = `fem-sub ${fem.shearSafetyFactor >= 1.25 ? 'good' : fem.shearSafetyFactor >= 1.0 ? 'warn' : 'bad'}`;
+        }
+      }
       if (stiffEl) stiffEl.textContent = `${fem.stiffnessKnPerMm.toFixed(2)} kN/mm`;
       if (metaEl) metaEl.textContent = `${fem.nElems} Q4 · h=${fem.h}mm`;
     }
@@ -822,7 +849,7 @@
       this._updateFemUI();
       if (this.canvas) this.canvas.render();
       if (!silentToast) {
-        this.showToast(`FEM complete: δ = ${fem.topCenterDisp.toFixed(2)} mm · σ_vm = ${fem.maxVmBody.toFixed(1)} MPa (${fem.solveMs} ms)`);
+        this.showToast(`FEM complete: δ = ${fem.topCenterDisp.toFixed(2)} mm · σ_vm = ${fem.maxVmBody.toFixed(1)} MPa · τ_max = ${fem.maxTauMaxBody.toFixed(1)} MPa · |τ_xy| = ${fem.maxTxyBody.toFixed(1)} MPa (${fem.solveMs} ms)`);
       }
     }
 
@@ -1399,7 +1426,18 @@
 
     updateCursorReadout(wp) {
       const el = document.getElementById('cursor-coords');
-      if (el) el.innerHTML = `X: ${wp.x.toFixed(1)} mm &nbsp; Y: ${wp.y.toFixed(1)} mm`;
+      if (!el) return;
+      let html = `X: ${wp.x.toFixed(1)} mm &nbsp; Y: ${wp.y.toFixed(1)} mm`;
+      const fem = this.computed && this.computed.fem;
+      if (this.state.showFemHeatmap && fem && fem.ok && FEM && FEM.sampleFemAtPoint) {
+        const defScale = Number.isFinite(this.state.femDeformScale) ? this.state.femDeformScale : 1;
+        const probe = FEM.sampleFemAtPoint(fem, wp.x, wp.y, defScale);
+        if (probe) {
+          const sgn = probe.txy >= 0 ? '+' : '';
+          html += ` &nbsp;|&nbsp; σ<sub>vm</sub>: ${probe.vm.toFixed(1)} &nbsp; τ<sub>max</sub>: ${probe.tauMax.toFixed(1)} &nbsp; τ<sub>xy</sub>: ${sgn}${probe.txy.toFixed(1)} MPa`;
+        }
+      }
+      el.innerHTML = html;
     }
 
     showToast(msg) {
@@ -1473,6 +1511,9 @@
       if (defLbl) defLbl.textContent = `${defVal}×`;
       setChk('opt-fem-heatmap', st.showFemHeatmap !== false);
       setChk('opt-fem-autolayers', st.femAutoLayers !== false);
+      document.querySelectorAll('#fem-field-pills button').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.femField === (st.femFieldMode || 'vm'));
+      });
 
       setVal('inp-max-wrap-deg', st.maxWrapDeg || 220);
       setVal('inp-freehand-res', st.freehandResolution);
@@ -2073,6 +2114,16 @@
       on('opt-fem-heatmap', 'change', (e) => {
         this.state.showFemHeatmap = e.target.checked;
         this.canvas.render();
+      });
+      document.querySelectorAll('#fem-field-pills button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this.state.femFieldMode = btn.dataset.femField || 'vm';
+          document.querySelectorAll('#fem-field-pills button').forEach(b => {
+            b.classList.toggle('active', b.dataset.femField === this.state.femFieldMode);
+          });
+          this._updateFemUI();
+          this.canvas.render();
+        });
       });
       on('opt-fem-autolayers', 'change', (e) => {
         this.state.femAutoLayers = e.target.checked;

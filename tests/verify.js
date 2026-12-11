@@ -551,6 +551,49 @@ test('Built-in 2D Plane-Stress FEM (half vs full model parity) & locked-corner s
   assert(femHalf.elemCx && femHalf.elemCx.length === femHalf.nSolvedElems * 2, 'Half-model mirrors field arrays for full-bridge heatmap');
   assert(femHalf.maxVmBody > 10 && femHalf.safetyFactor > 0, 'Computes positive von Mises stress and safety factor');
 
+  // A2. Shear stress recovery: anti-symmetry of tau_xy, Tresca vs von Mises bounds, static V = F/2 equilibrium, & probe
+  assert(femHalf.elemTxy && femHalf.elemTauMax, 'FEM returns elemTxy and elemTauMax fields');
+  assert(femHalf.maxTxyBody > 1 && femHalf.maxTauMaxBody >= femHalf.maxTxyBody - 1e-6,
+    'Max Tresca shear >= peak |tau_xy|');
+  assert(femHalf.shearSafetyFactor > 0 && femHalf.shearLimitMPa > 30, 'Computes shear safety factor vs shear limit');
+  for (let e = 0; e < femHalf.nSolvedElems; e++) {
+    const em = femHalf.nSolvedElems + e;
+    approx(femHalf.elemTxy[em], -femHalf.elemTxy[e], 1e-5, 'Mirrored tau_xy is strictly anti-symmetric');
+    approx(femHalf.elemTauMax[em], femHalf.elemTauMax[e], 1e-5, 'Mirrored tau_max is strictly symmetric');
+    const vm = femHalf.elemVm[e];
+    const tm = femHalf.elemTauMax[e];
+    if (vm > 0.5) {
+      // Exact continuum mechanics identity: sqrt(3)/2 <= 2*tau_max/sigma_vm <= 1 => 0.433*vm <= tau_max <= 0.578*vm (plane stress)
+      assert(tm >= 0.49 * vm - 0.1 && tm <= 0.58 * vm + 0.1,
+        `Tresca vs von Mises identity violated at elem ${e}: vm=${vm.toFixed(2)}, tauMax=${tm.toFixed(2)}`);
+    }
+    assert(Math.abs(femHalf.elemTxy[e]) <= tm + 1e-4, `|tau_xy| <= tau_max at elem ${e}`);
+  }
+  // Static equilibrium check (Cauchy convention): on x > 0 face, upward reaction at right support gives +tau_xy -> integral = +F/2 = +7500 N!
+  const targetCutX = 150.0;
+  let nearestColX = null, bestDx = Infinity;
+  for (let e = 0; e < femHalf.nSolvedElems; e++) {
+    const dx = Math.abs(femHalf.elemCx[e] - targetCutX);
+    if (dx < bestDx) { bestDx = dx; nearestColX = femHalf.elemCx[e]; }
+  }
+  let shearForceRightN = 0, shearForceLeftN = 0;
+  for (let e = 0; e < femHalf.elemCx.length; e++) {
+    if (Math.abs(femHalf.elemCx[e] - nearestColX) < 1e-3) {
+      shearForceRightN += femHalf.elemTxy[e] * femHalf.h * femHalf.thicknessMm;
+    } else if (Math.abs(femHalf.elemCx[e] + nearestColX) < 1e-3) {
+      shearForceLeftN += femHalf.elemTxy[e] * femHalf.h * femHalf.thicknessMm;
+    }
+  }
+  approx(shearForceRightN,  7500, 7500 * 0.02, `Right slice Cauchy shear equilibrium at x=+${nearestColX.toFixed(1)} mm (+F/2)`);
+  approx(shearForceLeftN,  -7500, 7500 * 0.02, `Left slice Cauchy shear equilibrium at x=-${nearestColX.toFixed(1)} mm (-F/2)`);
+
+  // Diverging shear colormap & point probe checks
+  const sNeg = FEM.shearDivergingColorRGB(0), sZero = FEM.shearDivergingColorRGB(0.5), sPos = FEM.shearDivergingColorRGB(1);
+  assert(sNeg[2] > sNeg[0] && sPos[0] > sPos[2] && Math.abs(sZero[0] - sZero[2]) < 40, 'Diverging shear colormap blue -> slate -> red');
+  const probeIn = FEM.sampleFemAtPoint(femHalf, femHalf.elemCx[0], femHalf.elemCy[0], 0);
+  assert(probeIn && Number.isFinite(probeIn.txy) && Number.isFinite(probeIn.tauMax), 'sampleFemAtPoint returns local stress tensor');
+  assert.strictEqual(FEM.sampleFemAtPoint(femHalf, 9999, 9999, 0), null, 'sampleFemAtPoint returns null outside bridge');
+
   // B. Colormap LUT sanity
   const rgb0 = FEM.stressColorRGB(0), rgb1 = FEM.stressColorRGB(1);
   assert(rgb0[2] > rgb0[0] && rgb1[0] > rgb1[2], 'Stress colormap transitions blue -> red');

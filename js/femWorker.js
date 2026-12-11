@@ -5,12 +5,12 @@
 'use strict';
 
 importScripts(
-  './constants.js?v=18',
-  './geometry.js?v=18',
-  './constraints.js?v=18',
-  './booleanUnion.js?v=18',
-  './optimizer.js?v=18',
-  './fem.js?v=18'
+  './constants.js?v=22',
+  './geometry.js?v=22',
+  './constraints.js?v=22',
+  './booleanUnion.js?v=22',
+  './optimizer.js?v=22',
+  './fem.js?v=22'
 );
 
 const G = self.BridgeCAD.Geometry;
@@ -26,7 +26,7 @@ let optTimer = null;
 function collectTransfers(fem) {
   const list = [];
   if (!fem || !fem.ok) return list;
-  for (const key of ['elemCx', 'elemCy', 'elemUx', 'elemUy', 'elemVm']) {
+  for (const key of ['elemCx', 'elemCy', 'elemUx', 'elemUy', 'elemVm', 'elemTxy', 'elemTauMax']) {
     if (fem[key] && fem[key].buffer) list.push(fem[key].buffer);
   }
   return list;

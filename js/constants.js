@@ -11,6 +11,8 @@
     tensileModulusMPa: 5492,
     flexuralModulusMPa: 4953,
     maxFlexuralStressMPa: 98.9,
+    tensileStrengthMPa: 67.3,  // ISO 527-2 tensile stress at break (MPa)
+    maxShearStressMPa: 38.9,   // Isotropic von Mises shear limit sigma_t / sqrt(3) (inter-bead weld shear ~25-35 MPa)
   };
 
   const ASSIGNMENT_LIMITS = {

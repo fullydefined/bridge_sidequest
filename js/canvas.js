@@ -14,13 +14,23 @@
   const C = root.BridgeCAD.Constants;
   const FEM = root.BridgeCAD.FEM;
 
-  // 64-bin COMSOL-style rainbow/jet color lookup table for ultra-fast batched heatmap rendering
+  // 64-bin COMSOL-style rainbow/jet + diverging signed-shear lookup tables for ultra-fast batched heatmap rendering
   const FEM_COLOR_BINS = 64;
   const FEM_COLOR_LUT = (() => {
     const arr = new Array(FEM_COLOR_BINS);
     for (let i = 0; i < FEM_COLOR_BINS; i++) {
       const rgb = FEM ? FEM.stressColorRGB(i / (FEM_COLOR_BINS - 1)) : [56, 189, 248];
       arr[i] = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.86)`;
+    }
+    return arr;
+  })();
+  const FEM_SHEAR_LUT = (() => {
+    const arr = new Array(FEM_COLOR_BINS);
+    for (let i = 0; i < FEM_COLOR_BINS; i++) {
+      const rgb = (FEM && FEM.shearDivergingColorRGB)
+        ? FEM.shearDivergingColorRGB(i / (FEM_COLOR_BINS - 1))
+        : [56, 189, 248];
+      arr[i] = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.88)`;
     }
     return arr;
   })();
@@ -180,7 +190,7 @@
         const rpmStr = Number.isFinite(m.rpmPct) ? `${m.rpmPct.toFixed(1)}% RPM` : '—';
         const femRes = this.app.computed.fem;
         const femStr = (femRes && femRes.ok && !this.app.computed.femStale)
-          ? ` · FEM δ ${femRes.topCenterDisp.toFixed(2)} mm / σ ${femRes.maxVmBody.toFixed(1)} MPa`
+          ? ` · FEM δ ${femRes.topCenterDisp.toFixed(2)} mm / σ ${femRes.maxVmBody.toFixed(1)} / τ ${femRes.maxTauMaxBody.toFixed(1)} MPa`
           : '';
         const specLine = `Nozzle Ø${st.nozzleDiameter} mm · Lw ${st.lw.toFixed(2)} / Lh ${st.lh.toFixed(2)} mm · Z ${zStr} · Path ${lenStr} · Mass ${massStr} · ${rpmStr}${femStr}`;
 
@@ -1187,12 +1197,63 @@
       }
     }
 
+    _getFemFieldMeta(fem) {
+      const mode = (this.app.state && this.app.state.femFieldMode) || 'vm';
+      if (mode === 'tau_xy' && fem.elemTxy) {
+        const peakAbs = Math.max(fem.maxTxyBody || 0, 1);
+        const maxScaleMpa = Math.max(10, Math.min(80, Math.ceil((peakAbs * 1.15) / 5) * 5));
+        return {
+          mode: 'tau_xy',
+          title: 'Shear τ_xy',
+          signed: true,
+          values: fem.elemTxy,
+          lut: FEM_SHEAR_LUT,
+          maxScaleMpa,
+          peakVal: fem.maxTxySigned !== undefined ? fem.maxTxySigned : fem.maxTxyBody,
+          peakAbs: fem.maxTxyBody || 0,
+          peakPt: fem.maxTxyPt,
+          peakLabel: `Peak τ_xy ${(fem.maxTxySigned >= 0 ? '+' : '')}${(fem.maxTxySigned || 0).toFixed(1)} MPa`,
+        };
+      }
+      if (mode === 'tau_max' && fem.elemTauMax) {
+        const peak = Math.max(fem.maxTauMaxBody || 0, 1);
+        const maxScaleMpa = Math.max(15, Math.min(80, Math.ceil((Math.max(peak * 1.15, 30)) / 5) * 5));
+        return {
+          mode: 'tau_max',
+          title: 'Max Shear',
+          signed: false,
+          values: fem.elemTauMax,
+          lut: FEM_COLOR_LUT,
+          maxScaleMpa,
+          peakVal: fem.maxTauMaxBody || 0,
+          peakAbs: fem.maxTauMaxBody || 0,
+          peakPt: fem.maxTauMaxPt,
+          peakLabel: `Peak τ_max ${(fem.maxTauMaxBody || 0).toFixed(1)} MPa`,
+        };
+      }
+      const maxScaleMpa = Math.max(20, Math.min(120, Math.ceil(Math.max(fem.maxVmBody * 1.15, 60) / 10) * 10));
+      return {
+        mode: 'vm',
+        title: 'von Mises',
+        signed: false,
+        values: fem.elemVm,
+        lut: FEM_COLOR_LUT,
+        maxScaleMpa,
+        peakVal: fem.maxVmBody || 0,
+        peakAbs: fem.maxVmBody || 0,
+        peakPt: fem.maxVmPt,
+        peakLabel: `Peak σ_vm ${fem.maxVmBody.toFixed(1)} MPa`,
+      };
+    }
+
     _drawFemHeatmap(ctx, fem) {
       if (!fem || !fem.elemCx || !fem.elemVm) return;
       const st = this.app.state;
       const stale = !!this.app.computed.femStale;
       const defScale = Number.isFinite(st.femDeformScale) ? st.femDeformScale : 1;
-      const maxScaleMpa = Math.max(20, Math.min(120, Math.ceil(Math.max(fem.maxVmBody * 1.15, 60) / 10) * 10));
+      const meta = this._getFemFieldMeta(fem);
+      const values = meta.values;
+      if (!values) return;
       const n = fem.elemCx.length;
       const halfPx = (fem.h * this.scale) * 0.5 + 0.35;
       const sizePx = fem.h * this.scale + 0.7;
@@ -1200,12 +1261,23 @@
       const buckets = new Array(FEM_COLOR_BINS);
       for (let b = 0; b < FEM_COLOR_BINS; b++) buckets[b] = [];
 
-      const invMax = (FEM_COLOR_BINS - 1) / maxScaleMpa;
-      for (let i = 0; i < n; i++) {
-        let bin = Math.floor(fem.elemVm[i] * invMax);
-        if (bin < 0) bin = 0;
-        else if (bin >= FEM_COLOR_BINS) bin = FEM_COLOR_BINS - 1;
-        buckets[bin].push(i);
+      if (meta.signed) {
+        const invRange = 0.5 / meta.maxScaleMpa;
+        for (let i = 0; i < n; i++) {
+          const t = 0.5 + values[i] * invRange;
+          let bin = Math.floor(t * (FEM_COLOR_BINS - 1));
+          if (bin < 0) bin = 0;
+          else if (bin >= FEM_COLOR_BINS) bin = FEM_COLOR_BINS - 1;
+          buckets[bin].push(i);
+        }
+      } else {
+        const invMax = (FEM_COLOR_BINS - 1) / meta.maxScaleMpa;
+        for (let i = 0; i < n; i++) {
+          let bin = Math.floor(values[i] * invMax);
+          if (bin < 0) bin = 0;
+          else if (bin >= FEM_COLOR_BINS) bin = FEM_COLOR_BINS - 1;
+          buckets[bin].push(i);
+        }
       }
 
       ctx.save();
@@ -1217,7 +1289,7 @@
       for (let b = 0; b < FEM_COLOR_BINS; b++) {
         const idxs = buckets[b];
         if (idxs.length === 0) continue;
-        ctx.fillStyle = FEM_COLOR_LUT[b];
+        ctx.fillStyle = meta.lut[b];
         ctx.beginPath();
         for (let k = 0; k < idxs.length; k++) {
           const i = idxs[k];
@@ -1230,9 +1302,9 @@
         ctx.fill();
       }
 
-      // Peak body stress marker
-      if (fem.maxVmPt) {
-        const pm = this.worldToScreen(fem.maxVmPt.x, fem.maxVmPt.y);
+      // Peak body stress marker for active field
+      if (meta.peakPt) {
+        const pm = this.worldToScreen(meta.peakPt.x, meta.peakPt.y);
         ctx.globalAlpha = stale ? 0.55 : 0.95;
         ctx.strokeStyle = '#fef08a';
         ctx.lineWidth = 1.8;
@@ -1240,17 +1312,18 @@
         ctx.arc(pm.x, pm.y, 6, 0, Math.PI * 2);
         ctx.stroke();
         ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-        const lbl = `Peak ${fem.maxVmBody.toFixed(1)} MPa`;
+        const lbl = meta.peakLabel;
         ctx.font = '600 10.5px "JetBrains Mono", Consolas, monospace';
         const tw = ctx.measureText(lbl).width + 10;
-        ctx.fillRect(pm.x + 9, pm.y - 10, tw, 18);
+        const boxX = (pm.x + 9 + tw > (this.canvas.width / this.dpr) - 82) ? (pm.x - 9 - tw) : (pm.x + 9);
+        ctx.fillRect(boxX, pm.y - 10, tw, 18);
         ctx.strokeStyle = 'rgba(250, 204, 21, 0.7)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(pm.x + 9, pm.y - 10, tw, 18);
+        ctx.strokeRect(boxX, pm.y - 10, tw, 18);
         ctx.fillStyle = '#fef08a';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(lbl, pm.x + 14, pm.y - 1);
+        ctx.fillText(lbl, boxX + 5, pm.y - 1);
       }
 
       // Midspan deflection vertical indicator
@@ -1271,36 +1344,39 @@
       const fem = this.app.computed.fem;
       if (!fem || !fem.ok) return;
       const stale = !!this.app.computed.femStale;
-      const maxScaleMpa = Math.max(20, Math.min(120, Math.ceil(Math.max(fem.maxVmBody * 1.15, 60) / 10) * 10));
+      const meta = this._getFemFieldMeta(fem);
+      const maxScaleMpa = meta.maxScaleMpa;
 
       const barW = 14;
       const barH = Math.min(200, Math.max(110, h * 0.34));
       const padR = 16;
-      const x = w - padR - 46;
+      const x = w - padR - 50;
       const y = Math.max(66, (h - barH) * 0.5 - 14);
 
       ctx.save();
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
       ctx.strokeStyle = stale ? 'rgba(245, 158, 11, 0.65)' : 'rgba(51, 65, 85, 0.85)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      if (typeof ctx.roundRect === 'function') ctx.roundRect(x - 10, y - 30, 70, barH + 54, 7);
-      else ctx.rect(x - 10, y - 30, 70, barH + 54);
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(x - 10, y - 30, 74, barH + 54, 7);
+      else ctx.rect(x - 10, y - 30, 74, barH + 54);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = '#e2e8f0';
       ctx.font = '700 10px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('von Mises', x + 25, y - 16);
+      ctx.fillText(meta.title, x + 27, y - 16);
       ctx.fillStyle = '#94a3b8';
       ctx.font = '10px "JetBrains Mono", Consolas, monospace';
-      ctx.fillText('(MPa)', x + 25, y - 5);
+      ctx.fillText('(MPa)', x + 27, y - 5);
 
       const grad = ctx.createLinearGradient(0, y + barH, 0, y);
       for (let i = 0; i <= 10; i++) {
         const t = i / 10;
-        const rgb = FEM ? FEM.stressColorRGB(t) : [56, 189, 248];
+        const rgb = meta.signed
+          ? ((FEM && FEM.shearDivergingColorRGB) ? FEM.shearDivergingColorRGB(t) : [56, 189, 248])
+          : (FEM ? FEM.stressColorRGB(t) : [56, 189, 248]);
         grad.addColorStop(t, `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`);
       }
       ctx.fillStyle = grad;
@@ -1316,14 +1392,20 @@
       for (let i = 0; i <= ticks; i++) {
         const frac = i / ticks;
         const ty = y + barH * (1 - frac);
-        const val = Math.round(maxScaleMpa * frac);
-        ctx.fillText(String(val), x + barW + 5, ty);
+        if (meta.signed) {
+          const val = Math.round(maxScaleMpa * (2 * frac - 1));
+          const sign = val > 0 ? '+' : '';
+          ctx.fillText(`${sign}${val}`, x + barW + 4, ty);
+        } else {
+          const val = Math.round(maxScaleMpa * frac);
+          ctx.fillText(String(val), x + barW + 5, ty);
+        }
       }
 
       ctx.textAlign = 'center';
       ctx.font = '700 10px "JetBrains Mono", Consolas, monospace';
       ctx.fillStyle = stale ? '#fbbf24' : '#38bdf8';
-      ctx.fillText(stale ? 'OUTDATED' : `δ ${fem.topCenterDisp.toFixed(2)}mm`, x + 25, y + barH + 14);
+      ctx.fillText(stale ? 'OUTDATED' : `δ ${fem.topCenterDisp.toFixed(2)}mm`, x + 27, y + barH + 14);
       ctx.restore();
     }
 

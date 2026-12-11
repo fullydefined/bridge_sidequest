@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=21">
-  <link rel="stylesheet" href="css/styles.css?v=21">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=22">
+  <link rel="stylesheet" href="css/styles.css?v=22">
 </head>
 <body>
   <div class="app-shell">
@@ -394,14 +394,28 @@
                 <span class="fem-sub" id="val-fem-disp-sub">Click Simulate</span>
               </div>
               <div class="fem-stat">
-                <span class="stat-k">Peak Stress σ<sub>vm</sub></span>
-                <span class="stat-v" id="val-fem-stress">—</span>
-                <span class="fem-sub" id="val-fem-sf">SF vs 98.9 MPa</span>
-              </div>
-              <div class="fem-stat">
                 <span class="stat-k">Stiffness k</span>
                 <span class="stat-v" id="val-fem-stiff">—</span>
                 <span class="fem-sub" id="val-fem-meta">2D Plane Stress</span>
+              </div>
+              <div class="fem-stat">
+                <span class="stat-k">Peak σ<sub>vm</sub></span>
+                <span class="stat-v" id="val-fem-stress">—</span>
+                <span class="fem-sub" id="val-fem-sf">SF vs 98.9 MPa</span>
+              </div>
+              <div class="fem-stat" title="Max Tresca shear τ_max and peak in-plane |τ_xy| vs 38.9 MPa isotropic shear limit (σ_t/√3; inter-bead weld shear ~25–35 MPa)">
+                <span class="stat-k">Peak Shear τ</span>
+                <span class="stat-v" id="val-fem-shear">—</span>
+                <span class="fem-sub" id="val-fem-shear-sub">SF vs 38.9 MPa</span>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="field-label">Heatmap Stress Field</div>
+              <div class="preset-row" id="fem-field-pills" title="Switch instantly between von Mises, Tresca Max Shear τ_max, and signed in-plane XY Shear τ_xy">
+                <button type="button" data-fem-field="vm" class="active">von Mises σ<sub>vm</sub></button>
+                <button type="button" data-fem-field="tau_max">Max Shear τ<sub>max</sub></button>
+                <button type="button" data-fem-field="tau_xy">XY Shear τ<sub>xy</sub></button>
               </div>
             </div>
 
@@ -437,7 +451,7 @@
             </div>
 
             <div class="fem-toggles">
-              <label class="chk"><input id="opt-fem-heatmap" type="checkbox" checked> Show von Mises stress heatmap</label>
+              <label class="chk"><input id="opt-fem-heatmap" type="checkbox" checked> Show FEM stress heatmap (hover bridge to probe)</label>
               <label class="chk" title="Allow the optimizer to shorten low-stress path length to unlock extra Z layers within 2.0 kg"><input id="opt-fem-autolayers" type="checkbox" checked> Auto-adjust Z layers during optimization</label>
             </div>
             <p class="hint-text">Respects locked corners (<kbd>L</kbd>). Lock any corner you want held fixed before clicking <em>Auto-Optimize</em>.</p>
@@ -700,16 +714,16 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=21"></script>
-  <script src="js/geometry.js?v=21"></script>
-  <script src="js/constraints.js?v=21"></script>
-  <script src="js/booleanUnion.js?v=21"></script>
-  <script src="js/exporters.js?v=21"></script>
-  <script src="js/gcodeA1.js?v=21"></script>
-  <script src="js/optimizer.js?v=21"></script>
-  <script src="js/fem.js?v=21"></script>
-  <script src="js/canvas.js?v=21"></script>
-  <script src="templates/manifest.js?v=21"></script>
-  <script src="js/app.js?v=21"></script>
+  <script src="js/constants.js?v=22"></script>
+  <script src="js/geometry.js?v=22"></script>
+  <script src="js/constraints.js?v=22"></script>
+  <script src="js/booleanUnion.js?v=22"></script>
+  <script src="js/exporters.js?v=22"></script>
+  <script src="js/gcodeA1.js?v=22"></script>
+  <script src="js/optimizer.js?v=22"></script>
+  <script src="js/fem.js?v=22"></script>
+  <script src="js/canvas.js?v=22"></script>
+  <script src="templates/manifest.js?v=22"></script>
+  <script src="js/app.js?v=22"></script>
 </body>
 </html>
