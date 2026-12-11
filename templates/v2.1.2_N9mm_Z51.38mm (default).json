@@ -1,0 +1,222 @@
+{
+  "version": 2,
+  "state": {
+    "tool": "select",
+    "selectedNode": null,
+    "projectName": "Andor_v2.1.2",
+    "designSpace": {
+      "width": 685,
+      "topHeight": 150,
+      "supportSpanMm": 585,
+      "hasTrapezoid": true,
+      "shelfWidth": 75,
+      "slopeRun": 50,
+      "bottomDepth": 50
+    },
+    "nozzleDiameter": 9,
+    "crossSectionType": "rectangular",
+    "lw": 14.27,
+    "lh": 3.57,
+    "layerTimeSec": 50,
+    "rMinMultiplier": 1,
+    "rMin": 14.27,
+    "stepoverFactor": 0.85,
+    "symmetry": true,
+    "handleMode": "curve",
+    "maxWrapDeg": 300,
+    "deadStopRadius": false,
+    "deadStopBox": false,
+    "snapBox": false,
+    "snapStepover": false,
+    "snapAlign": false,
+    "snapGrid": false,
+    "gridStepMm": 5,
+    "freehandResolution": 5,
+    "freehandEpsilonMm": 7.5,
+    "showSolidBead": true,
+    "showCenterline": true,
+    "showControlCage": false,
+    "showRig": false,
+    "showDimensions": false,
+    "showAdjacencyWarnings": false,
+    "showSnapBadges": false,
+    "showCornerLabels": false,
+    "showCentroid": false,
+    "showFemHeatmap": true,
+    "femModulusMPa": 5492,
+    "femMeshMm": 1.25,
+    "femLoadKN": 15,
+    "femDeformScale": 0,
+    "femAutoLayers": true,
+    "densityKgM3": 1128,
+    "maxMassKg": 2,
+    "numLayers": 15,
+    "exportThicknessMm": 53.55,
+    "nodes": [
+      {
+        "cx": 0,
+        "cy": -27.995,
+        "turn": -1
+      },
+      {
+        "cx": -188.63839014253637,
+        "cy": -27.995,
+        "turn": -1
+      },
+      {
+        "cx": -267.1601817474979,
+        "cy": -7.22348854335271,
+        "turn": 1
+      },
+      {
+        "cx": -273.37698058201624,
+        "cy": 22.005,
+        "turn": -1
+      },
+      {
+        "cx": -295.69187342155465,
+        "cy": 22.005,
+        "turn": -1
+      },
+      {
+        "cx": -268.25451234667094,
+        "cy": 33.19847778821346,
+        "turn": 1
+      },
+      {
+        "cx": -262.1315072642994,
+        "cy": 33.19847778821346,
+        "turn": 1,
+        "radius": 14.7
+      },
+      {
+        "cx": -191.20379428414049,
+        "cy": 42.12131304288887,
+        "turn": -1
+      },
+      {
+        "cx": -185.7024258632263,
+        "cy": 27.205647826208303,
+        "turn": -1
+      },
+      {
+        "cx": -185.7024258632263,
+        "cy": -14.325499999999998,
+        "turn": 1
+      },
+      {
+        "cx": -144.5657916351193,
+        "cy": -14.325499999999998,
+        "turn": 1
+      },
+      {
+        "cx": -20.859644875352956,
+        "cy": 96.19580089975206,
+        "turn": 1
+      },
+      {
+        "cx": -20.859644875352956,
+        "cy": 112.45207348087625,
+        "turn": 1
+      },
+      {
+        "cx": -152.87479692717534,
+        "cy": 54.40810842367814,
+        "turn": -1
+      },
+      {
+        "cx": -150.6970452618967,
+        "cy": 56.588605195120344,
+        "turn": -1,
+        "radius": 17.5
+      },
+      {
+        "cx": -16.566419330260196,
+        "cy": 126.795,
+        "turn": -1
+      },
+      {
+        "cx": 0,
+        "cy": 127.995,
+        "turn": -1
+      },
+      {
+        "cx": 16.566419330260196,
+        "cy": 126.795,
+        "turn": -1
+      },
+      {
+        "cx": 150.6970452618967,
+        "cy": 56.588605195120344,
+        "turn": -1,
+        "radius": 17.5
+      },
+      {
+        "cx": 152.87479692717534,
+        "cy": 54.40810842367814,
+        "turn": -1
+      },
+      {
+        "cx": 20.859644875352956,
+        "cy": 112.45207348087625,
+        "turn": 1
+      },
+      {
+        "cx": 20.859644875352956,
+        "cy": 96.19580089975206,
+        "turn": 1
+      },
+      {
+        "cx": 144.5657916351193,
+        "cy": -14.325499999999998,
+        "turn": 1
+      },
+      {
+        "cx": 185.7024258632263,
+        "cy": -14.325499999999998,
+        "turn": 1
+      },
+      {
+        "cx": 185.7024258632263,
+        "cy": 27.205647826208303,
+        "turn": -1
+      },
+      {
+        "cx": 191.20379428414049,
+        "cy": 42.12131304288887,
+        "turn": -1
+      },
+      {
+        "cx": 262.1315072642994,
+        "cy": 33.19847778821346,
+        "turn": 1,
+        "radius": 14.7
+      },
+      {
+        "cx": 268.25451234667094,
+        "cy": 33.19847778821346,
+        "turn": 1
+      },
+      {
+        "cx": 295.69187342155465,
+        "cy": 22.005,
+        "turn": -1
+      },
+      {
+        "cx": 273.37698058201624,
+        "cy": 22.005,
+        "turn": -1
+      },
+      {
+        "cx": 267.1601817474979,
+        "cy": -7.22348854335271,
+        "turn": 1
+      },
+      {
+        "cx": 188.63839014253637,
+        "cy": -27.995,
+        "turn": -1
+      }
+    ]
+  }
+}

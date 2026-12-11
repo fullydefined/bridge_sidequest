@@ -99,8 +99,8 @@
     const aNozzle = Math.PI * (nozzleDiameter / 2) * (nozzleDiameter / 2);
     const aBead = k * aNozzle;
     let lh, lw;
-    if (crossSectionType === 'rectangular') {
-      // A_bead = Lw * Lh = r * Lh^2
+    if (crossSectionType !== 'rounded') {
+      // A_bead = Lw * Lh = r * Lh^2 (default: rectangular)
       lh = Math.sqrt(aBead / beadRatio);
       lw = beadRatio * lh;
     } else {
@@ -116,7 +116,7 @@
    * Compute bead cross-sectional area from explicit Lw and Lh.
    */
   function computeBeadArea(lw, lh, crossSectionType) {
-    if (crossSectionType === 'rectangular') {
+    if (crossSectionType !== 'rounded') {
       return lw * lh;
     }
     if (lw <= lh) {
@@ -140,7 +140,7 @@
   function solveLhFromLwFixedK(nozzleDiameter, lwInput, crossSectionType) {
     const aBead = targetBeadAreaFixedK(nozzleDiameter);
     const minCircD = Math.sqrt((4 * aBead) / Math.PI); // minimum Lw where Lw == Lh (circular bead)
-    if (crossSectionType === 'rectangular') {
+    if (crossSectionType !== 'rounded') {
       const lw = Math.max(Math.sqrt(aBead), lwInput);
       return { lw, lh: aBead / lw, aBead };
     }
@@ -159,7 +159,7 @@
   function solveLwFromLhFixedK(nozzleDiameter, lhInput, crossSectionType) {
     const aBead = targetBeadAreaFixedK(nozzleDiameter);
     const maxCircD = Math.sqrt((4 * aBead) / Math.PI); // max Lh where Lw == Lh
-    if (crossSectionType === 'rectangular') {
+    if (crossSectionType !== 'rounded') {
       const lh = Math.max(0.2, Math.min(Math.sqrt(aBead), lhInput));
       return { lw: aBead / lh, lh, aBead };
     }
