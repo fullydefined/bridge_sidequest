@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-11T07:39:52.500Z",
+  "generatedAt": "2026-12-11T08:14:23.112Z",
   "templates": [
     {
-      "id": "v2.1.2_N9mm_Z51.38mm (default).json",
-      "file": "v2.1.2_N9mm_Z51.38mm (default).json",
-      "name": "v2.1.2_N9mm_Z51.38mm",
+      "id": "Brugpiepers_v2.1.3 (default).json",
+      "file": "Brugpiepers_v2.1.3 (default).json",
+      "name": "Brugpiepers_v2.1.3",
       "isDefault": true
     },
     {
@@ -20,9 +20,9 @@
       "isDefault": false
     },
     {
-      "id": "v11_N9mm_Z51.38mm.json",
-      "file": "v11_N9mm_Z51.38mm.json",
-      "name": "v11_N9mm_Z51.38mm",
+      "id": "v11_N9mm.json",
+      "file": "v11_N9mm.json",
+      "name": "v11_N9mm",
       "isDefault": false
     },
     {
