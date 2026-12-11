@@ -1297,14 +1297,15 @@
         }
       }
 
-      const activeLw = plan ? plan.telemetry.lwPrintMm : (eff.targetLineWidthMm || 2.0);
+      const activeLw = plan ? plan.telemetry.lwPrintMm : (eff.targetLineWidthMm || A1.DEFAULT_A1_SETTINGS.targetLineWidthMm);
       const activeScalePct = plan ? (plan.telemetry.scale * 100) : ((eff.scale || 0.15) * 100);
-      const activeLayers = plan ? plan.telemetry.numLayers : (eff.numLayersOverride || 18);
+      const activeLayers = plan ? plan.telemetry.numLayers : (eff.numLayersOverride || 19);
 
       setVal('a1-lw', activeLw.toFixed(2));
       setVal('a1-scale-pct', activeScalePct.toFixed(1));
-      setVal('a1-lh', Number(eff.layerHeightMm || 0.4).toFixed(2));
-      setVal('a1-speed', Number(eff.printSpeedMmS || 8).toFixed(0));
+      setVal('a1-lh', Number(eff.layerHeightMm || A1.DEFAULT_A1_SETTINGS.layerHeightMm).toFixed(2));
+      const spdVal = Number(eff.printSpeedMmS || A1.DEFAULT_A1_SETTINGS.printSpeedMmS);
+      setVal('a1-speed', Number.isInteger(spdVal) ? spdVal.toFixed(0) : spdVal.toFixed(1));
       setVal('a1-zmode', eff.zMode || 'spiral');
       const autoZEl = document.getElementById('a1-auto-z');
       const layersEl = document.getElementById('a1-layers');
@@ -1313,11 +1314,11 @@
         layersEl.disabled = eff.autoZScale !== false;
         if (document.activeElement !== layersEl) layersEl.value = activeLayers;
       }
-      setVal('a1-approach', Math.round(eff.approachLengthMm !== undefined ? eff.approachLengthMm : 40));
-      setVal('a1-flow', Number(eff.flowRatio || 1.0).toFixed(2));
-      setVal('a1-nozzle-temp', Math.round(eff.nozzleTempC || 220));
-      setVal('a1-bed-temp', Math.round(eff.bedTempC !== undefined ? eff.bedTempC : 65));
-      setVal('a1-fan-pct', Math.round(eff.fanPct !== undefined ? eff.fanPct : 80));
+      setVal('a1-approach', Math.round(eff.approachLengthMm !== undefined ? eff.approachLengthMm : A1.DEFAULT_A1_SETTINGS.approachLengthMm));
+      setVal('a1-flow', Number(eff.flowRatio || A1.DEFAULT_A1_SETTINGS.flowRatio).toFixed(2));
+      setVal('a1-nozzle-temp', Math.round(eff.nozzleTempC || A1.DEFAULT_A1_SETTINGS.nozzleTempC));
+      setVal('a1-bed-temp', Math.round(eff.bedTempC !== undefined ? eff.bedTempC : A1.DEFAULT_A1_SETTINGS.bedTempC));
+      setVal('a1-fan-pct', Math.round(eff.fanPct !== undefined ? eff.fanPct : A1.DEFAULT_A1_SETTINGS.fanPct));
       setVal('a1-bed-type', eff.bedType || 'Textured PEI Plate');
 
       const banner = document.getElementById('a1-fit-banner');
@@ -1750,8 +1751,8 @@
       });
       on('a1-speed', 'input', (e) => {
         const v = parseFloat(e.target.value);
-        if (!Number.isFinite(v) || v < 1) return;
-        this.a1Settings.printSpeedMmS = G.clamp(v, 1.5, 60);
+        if (!Number.isFinite(v) || v < 0.5) return;
+        this.a1Settings.printSpeedMmS = G.clamp(v, 1.0, 60);
         this._updateA1MenuUI();
       });
       on('a1-zmode', 'change', (e) => {
@@ -1788,7 +1789,7 @@
       on('a1-nozzle-temp', 'input', (e) => {
         const v = parseFloat(e.target.value);
         if (!Number.isFinite(v)) return;
-        this.a1Settings.nozzleTempC = G.clamp(Math.round(v), 170, 290);
+        this.a1Settings.nozzleTempC = G.clamp(Math.round(v), 170, 300);
         this._updateA1MenuUI();
       });
       on('a1-bed-temp', 'input', (e) => {
@@ -1809,7 +1810,7 @@
       });
       on('btn-a1-fit', 'click', () => {
         if (!A1 || !this.computed.path) return;
-        const rec = A1.computeRecommendedScale(this.computed.path, this.state, 2.0);
+        const rec = A1.computeRecommendedScale(this.computed.path, this.state, A1.DEFAULT_A1_SETTINGS.targetLineWidthMm);
         this._a1ManualScale = false;
         this.a1Settings.targetLineWidthMm = Number(rec.lineWidthMm.toFixed(2));
         this._updateA1MenuUI();

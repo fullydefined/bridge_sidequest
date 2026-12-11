@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TPAC bridge sidequest</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=19">
-  <link rel="stylesheet" href="css/styles.css?v=19">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20">
+  <link rel="stylesheet" href="css/styles.css?v=20">
 </head>
 <body>
   <div class="app-shell">
@@ -145,21 +145,21 @@
             <div class="a1-form-grid">
               <label title="Printed bead width on A1 (0.4 mm nozzle over-extrusion). Scale auto-couples so Lw_print = Scale × Lw_bridge.">
                 <span>Line Width L<sub>w</sub> (mm)</span>
-                <input id="a1-lw" type="number" step="0.1" min="0.5" max="4.0" value="2.0">
+                <input id="a1-lw" type="number" step="0.1" min="0.5" max="4.0" value="2.2">
               </label>
               <label title="Geometric scale factor (coupled 1:1 to Line Width so adjacent overlaps stay faithful)">
                 <span>Scale (%)</span>
-                <input id="a1-scale-pct" type="number" step="0.5" min="2" max="100" value="13.6">
+                <input id="a1-scale-pct" type="number" step="0.5" min="2" max="100" value="15.0">
               </label>
               <label title="Layer height on A1 (recommended 0.30–0.50 mm for slow thick FullControl lines)">
                 <span>Layer Height L<sub>h</sub> (mm)</span>
                 <input id="a1-lh" type="number" step="0.02" min="0.16" max="0.60" value="0.40">
               </label>
-              <label title="Extrusion movement speed (slow = smooth, uniform thick beads; Layer 1 runs at 75%)">
+              <label title="Extrusion movement speed (slow = smooth, uniform thick beads; Layer 1 runs slightly slower)">
                 <span>Speed (mm/s)</span>
-                <input id="a1-speed" type="number" step="1" min="2" max="40" value="8">
+                <input id="a1-speed" type="number" step="0.5" min="1" max="40" value="3">
               </label>
-              <label title="Continuous spiral ramps Z smoothly across each loop; Planar steps Z gently over 6 mm with zero retractions">
+              <label title="Continuous spiral ramps Z smoothly across each loop; Planar steps Z gradually across the seam with zero retractions">
                 <span>Z Mode (No Retract)</span>
                 <select id="a1-zmode">
                   <option value="spiral" selected>Continuous Spiral</option>
@@ -171,22 +171,22 @@
                   <span>Layers</span>
                   <span class="a1-auto-chk"><input id="a1-auto-z" type="checkbox" checked> Auto Z</span>
                 </div>
-                <input id="a1-layers" type="number" step="1" min="1" max="500" value="18" disabled>
+                <input id="a1-layers" type="number" step="1" min="1" max="500" value="19" disabled>
               </label>
-              <label title="Exterior priming tail on Layer 1 to stabilize nozzle pressure before entering bridge (snip off after printing)">
+              <label title="Optional exterior priming tail on Layer 1 to stabilize nozzle pressure before entering bridge (0 = disabled)">
                 <span>Approach Tail (mm)</span>
-                <input id="a1-approach" type="number" step="5" min="0" max="80" value="40">
+                <input id="a1-approach" type="number" step="5" min="0" max="80" value="0">
               </label>
-              <label title="Extrusion flow multiplier (1.00 = exact stadium area)">
+              <label title="Extrusion flow multiplier (1.10 = 110% flow for thick FullControl beads)">
                 <span>Flow Ratio</span>
-                <input id="a1-flow" type="number" step="0.02" min="0.60" max="1.40" value="1.00">
+                <input id="a1-flow" type="number" step="0.02" min="0.60" max="1.40" value="1.10">
               </label>
             </div>
 
             <div class="a1-form-grid three-col">
-              <label title="Hotend temperature for PLA on A1 (220–230°C works nicely for thick extrusion)">
+              <label title="Hotend temperature for PLA on A1 (260°C reduces back-pressure for slow thick 2.2 mm lines)">
                 <span>Nozzle (°C)</span>
-                <input id="a1-nozzle-temp" type="number" step="5" min="180" max="260" value="220">
+                <input id="a1-nozzle-temp" type="number" step="5" min="180" max="300" value="260">
               </label>
               <label title="Heatbed temperature (65°C for Textured PEI Plate)">
                 <span>Bed (°C)</span>
@@ -194,7 +194,7 @@
               </label>
               <label title="Part cooling fan speed from Layer 2 onward (OFF on Layer 1)">
                 <span>Fan (%)</span>
-                <input id="a1-fan-pct" type="number" step="10" min="0" max="100" value="80">
+                <input id="a1-fan-pct" type="number" step="10" min="0" max="100" value="100">
               </label>
             </div>
 
@@ -700,16 +700,16 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- SCRIPTS (Versioned for clean GitHub Pages cache refresh; works on GitHub Pages AND local file://) -->
-  <script src="js/constants.js?v=19"></script>
-  <script src="js/geometry.js?v=19"></script>
-  <script src="js/constraints.js?v=19"></script>
-  <script src="js/booleanUnion.js?v=19"></script>
-  <script src="js/exporters.js?v=19"></script>
-  <script src="js/gcodeA1.js?v=19"></script>
-  <script src="js/optimizer.js?v=19"></script>
-  <script src="js/fem.js?v=19"></script>
-  <script src="js/canvas.js?v=19"></script>
-  <script src="templates/manifest.js?v=19"></script>
-  <script src="js/app.js?v=19"></script>
+  <script src="js/constants.js?v=20"></script>
+  <script src="js/geometry.js?v=20"></script>
+  <script src="js/constraints.js?v=20"></script>
+  <script src="js/booleanUnion.js?v=20"></script>
+  <script src="js/exporters.js?v=20"></script>
+  <script src="js/gcodeA1.js?v=20"></script>
+  <script src="js/optimizer.js?v=20"></script>
+  <script src="js/fem.js?v=20"></script>
+  <script src="js/canvas.js?v=20"></script>
+  <script src="templates/manifest.js?v=20"></script>
+  <script src="js/app.js?v=20"></script>
 </body>
 </html>

@@ -682,29 +682,71 @@ test('Bambu Lab A1 FullControl G-code: scaling, extrusion math, exterior prime t
   const filArea = Math.PI * (1.75 / 2) ** 2;
   approx((refArea / filArea) * 0.98, 0.03725, 0.0001, 'BambuStudio stadium E/ds match');
 
-  // C. Test on the actual default v10_optimized (9 mm nozzle, Z=51.38 mm) template in both Spiral and Planar modes
-  const defTpl = JSON.parse(fs.readFileSync(path.join(rootDir, 'templates', 'v10_optimized_N9mm_Z51.38mm (default).json'), 'utf8'));
+  // B2. New default A1 settings check
+  assert.strictEqual(A1.DEFAULT_A1_SETTINGS.targetLineWidthMm, 2.2);
+  assert.strictEqual(A1.DEFAULT_A1_SETTINGS.layerHeightMm, 0.40);
+  assert.strictEqual(A1.DEFAULT_A1_SETTINGS.printSpeedMmS, 3.0);
+  assert.strictEqual(A1.DEFAULT_A1_SETTINGS.flowRatio, 1.10);
+  assert.strictEqual(A1.DEFAULT_A1_SETTINGS.approachLengthMm, 0.0);
+  assert.strictEqual(A1.DEFAULT_A1_SETTINGS.fanPct, 100);
+  assert.strictEqual(A1.DEFAULT_A1_SETTINGS.nozzleTempC, 260);
+
+  // C. Test on the current default template from templates/manifest.json in both Spiral and Planar modes
+  const tplManifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'templates', 'manifest.json'), 'utf8'));
+  const defEntry = tplManifest.templates.find(e => e.isDefault) || tplManifest.templates[0];
+  const defTpl = JSON.parse(fs.readFileSync(path.join(rootDir, 'templates', defEntry.file), 'utf8'));
   const st = defTpl.state;
   const pathObj = G.computeFilletedPath(st.nodes, st.rMin, { clampForRender: true });
 
+  // Verify default export (approach=0, Lw=2.2, Lh=0.4, speed=3, flow=1.1, fan=100, temp=260)
+  const defRes = A1.generateA1Gcode(pathObj, st);
+  assert.strictEqual(defRes.plan.approachPts.length, 0, 'Default approachLengthMm=0 emits no approach tail');
+  assert(defRes.gcode.includes('M109 S260') && defRes.gcode.includes('M106 S255'), 'Default uses 260C nozzle and 100% fan');
+  approx(defRes.plan.telemetry.lwPrintMm, 2.2, 0.01, 'Default Lw is 2.2 mm');
+
   for (const zMode of ['spiral', 'planar']) {
-    const rec = A1.computeRecommendedScale(pathObj, st, 2.0);
-    approx(rec.lineWidthMm, 2.0, 0.01, '9mm nozzle bridge scales cleanly to 2.0 mm Lw on A1');
+    const rec = A1.computeRecommendedScale(pathObj, st, 2.2);
+    approx(rec.lineWidthMm, 2.2, 0.01, '9mm nozzle bridge scales cleanly to 2.2 mm Lw on A1');
 
     const { gcode, plan } = A1.generateA1Gcode(pathObj, st, {
       targetLineWidthMm: rec.lineWidthMm,
       layerHeightMm: 0.40,
-      printSpeedMmS: 8.0,
+      printSpeedMmS: 3.0,
+      flowRatio: 1.10,
       zMode,
       approachLengthMm: 40.0,
     });
     const t = plan.telemetry;
+    const L = plan.loopLengthMm;
+
+    // Verify gradual pre-start Z layer change clears P0 cleanly with zero dragging & exact boundary continuity!
+    const zL1Start = A1.evalLayerZ(0, 0, t.numLayers, L, 0.40, zMode);
+    const zL1End = A1.evalLayerZ(0, L, t.numLayers, L, 0.40, zMode);
+    const zL2Start = A1.evalLayerZ(1, 0, t.numLayers, L, 0.40, zMode);
+    approx(zL1Start, 0.40, 1e-6, `Layer 1 starts flat at Lh (${zMode})`);
+    assert(zL1End >= 0.60, `Layer 1 pre-ramps up before P0 to clear start bead (got Z=${zL1End.toFixed(3)}, ${zMode})`);
+    approx(zL1End, zL2Start, 1e-6, `Layer 1 -> Layer 2 Z continuity at P0 (${zMode})`);
+    for (let li = 1; li < t.numLayers; li++) {
+      const prevEnd = A1.evalLayerZ(li - 1, L, t.numLayers, L, 0.40, zMode);
+      const currStart = A1.evalLayerZ(li, 0, t.numLayers, L, 0.40, zMode);
+      approx(prevEnd, currStart, 1e-6, `Exact Z continuity L${li} -> L${li + 1} (${zMode})`);
+      for (let k = 0; k <= 40; k++) {
+        const sSample = (k / 40) * L;
+        const zCurr = A1.evalLayerZ(li, sSample, t.numLayers, L, 0.40, zMode);
+        const zPrev = A1.evalLayerZ(li - 1, sSample, t.numLayers, L, 0.40, zMode);
+        const gap = zCurr - zPrev;
+        assert(gap >= 0.16, `Nozzle never drags through previous layer (L${li + 1}, s=${sSample.toFixed(1)}, gap=${gap.toFixed(3)}, ${zMode})`);
+        if (li >= 2 && li < t.numLayers - 1) {
+          approx(gap, 0.40, 1e-5, `Exact constant 1.0*Lh spacing on intermediate layer L${li + 1} (${zMode})`);
+        }
+      }
+    }
 
     assert(!gcode.includes('NaN') && !gcode.includes('Infinity') && !gcode.includes('undefined'),
       `A1 G-code (${zMode}) must contain zero NaN/Infinity/undefined`);
     assert.strictEqual(t.fitsBed, true, `A1 G-code (${zMode}) fits inside 256x256 bed`);
-    assert(t.volumetricFlowMm3S > 2 && t.volumetricFlowMm3S < 12,
-      `Expected gentle volumetric flow 2..12 mm^3/s, got ${t.volumetricFlowMm3S.toFixed(2)}`);
+    assert(t.volumetricFlowMm3S > 1.5 && t.volumetricFlowMm3S < 12,
+      `Expected gentle volumetric flow 1.5..12 mm^3/s, got ${t.volumetricFlowMm3S.toFixed(2)}`);
     approx(t.actualZMm, t.bridgeFullZMm * t.scale, 0.41, `Scaled Z matches true scale within 1 layer (${zMode})`);
 
     // Exterior approach path strictly below bridgeMinY (y < P0.y) except at final connection P0

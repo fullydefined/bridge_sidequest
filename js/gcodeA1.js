@@ -34,22 +34,27 @@
   const FILAMENT_AREA_MM2 = Math.PI * (A1_BED.filamentDiameterMm / 2) * (A1_BED.filamentDiameterMm / 2);
 
   const DEFAULT_A1_SETTINGS = {
-    targetLineWidthMm: 2.0,
+    targetLineWidthMm: 2.2,
     layerHeightMm: 0.40,
-    printSpeedMmS: 8.0,
-    flowRatio: 1.00,
+    printSpeedMmS: 3.0,
+    flowRatio: 1.10,
     zMode: 'spiral',           // 'spiral' | 'planar'
     autoZScale: true,
-    numLayersOverride: 18,
-    approachLengthMm: 40.0,
-    nozzleTempC: 220,
+    numLayersOverride: 19,
+    approachLengthMm: 0.0,
+    nozzleTempC: 260,
     bedTempC: 65,
-    fanPct: 80,
+    fanPct: 100,
     bedType: 'Textured PEI Plate', // 'Textured PEI Plate' | 'Smooth PEI Plate'
   };
 
   function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
+  }
+
+  function smoothstep(t) {
+    const c = clamp(t, 0, 1);
+    return c * c * (3 - 2 * c);
   }
 
   function fmt(n, dec) {
@@ -168,14 +173,14 @@
       : (lwPrint / bridgeLw);
     const effectiveLw = scale * bridgeLw;
     const lh = clamp(Number(settings.layerHeightMm) || DEFAULT_A1_SETTINGS.layerHeightMm, 0.12, 0.80);
-    const printSpeed = clamp(Number(settings.printSpeedMmS) || DEFAULT_A1_SETTINGS.printSpeedMmS, 1.5, 60.0);
-    const firstLayerSpeed = Math.max(2.0, Math.min(printSpeed, Math.round(printSpeed * 0.75 * 2) / 2));
-    const flowRatio = clamp(Number(settings.flowRatio) || 1.0, 0.5, 1.6);
+    const printSpeed = clamp(Number(settings.printSpeedMmS) || DEFAULT_A1_SETTINGS.printSpeedMmS, 1.0, 60.0);
+    const firstLayerSpeed = Math.max(1.5, Math.min(printSpeed, Math.round(printSpeed * 0.8 * 2) / 2));
+    const flowRatio = clamp(Number(settings.flowRatio) || DEFAULT_A1_SETTINGS.flowRatio, 0.5, 1.6);
     const approachLen = clamp(Number(settings.approachLengthMm) >= 0 ? Number(settings.approachLengthMm) : DEFAULT_A1_SETTINGS.approachLengthMm, 0, 100);
     const zMode = settings.zMode === 'planar' ? 'planar' : 'spiral';
-    const nozzleTempC = clamp(Math.round(Number(settings.nozzleTempC) || 220), 170, 290);
-    const bedTempC = clamp(Math.round(Number(settings.bedTempC) || 65), 0, 100);
-    const fanPct = clamp(Math.round(Number(settings.fanPct) !== undefined && !Number.isNaN(Number(settings.fanPct)) ? Number(settings.fanPct) : 80), 0, 100);
+    const nozzleTempC = clamp(Math.round(Number(settings.nozzleTempC) || DEFAULT_A1_SETTINGS.nozzleTempC), 170, 300);
+    const bedTempC = clamp(Math.round(Number(settings.bedTempC) !== undefined && !Number.isNaN(Number(settings.bedTempC)) ? Number(settings.bedTempC) : DEFAULT_A1_SETTINGS.bedTempC), 0, 100);
+    const fanPct = clamp(Math.round(Number(settings.fanPct) !== undefined && !Number.isNaN(Number(settings.fanPct)) ? Number(settings.fanPct) : DEFAULT_A1_SETTINGS.fanPct), 0, 100);
     const bedType = settings.bedType || 'Textured PEI Plate';
 
     const targetZMm = bridgeZ * scale;
@@ -221,7 +226,7 @@
 
     const maxArcRad = (4.0 * Math.PI) / 180;
     const maxChordMm = 0.45;
-    const maxLineStepMm = 6.0;
+    const maxLineStepMm = 2.5;
 
     for (const prim of path.primitives) {
       if (prim.type === 'line') {
@@ -548,7 +553,7 @@
     const t = plan.telemetry;
     const bbox = plan.firstLayerBbox;
     const totalMin = Math.max(1, Math.round(t.totalEstimatedTimeSec / 60));
-    const wipeTemp = Math.max(140, s.nozzleTempC - 50);
+    const wipeTemp = Math.max(140, Math.min(210, s.nozzleTempC - 50));
     const safeClearZ = fmt(s.layerHeightMm + 2.0, 2);
     const texturedOffsetLine = s.bedType === 'Textured PEI Plate'
       ? 'G29.1 Z-0.02 ; for Textured PEI Plate'
@@ -1142,6 +1147,56 @@
   }
 
   /**
+   * Evaluate exact nozzle height Z(layerIdx, s) with a gradual S-curve layer transition
+   * that starts BEFORE the seam/starting point P0 (dPre) and completes gradually AFTER P0 (dPost),
+   * so the nozzle clears the previous layer's bead at P0 instead of dragging through it!
+   *
+   * - layerIdx = 0 (Layer 1): flat at 1*lh on the bed for s in [0, L - dPre], then smoothly
+   *   ramps up over [L - dPre, L] so it arrives at P0 already ~58% lifted above Layer 1!
+   * - layerIdx = 1 .. N-2: continuous transition across P0 with identical vertical spacing
+   *   (Z_k - Z_{k-1} = 1.00 * lh everywhere for k >= 2, and >= 0.57 * lh right over P0 on Layer 2).
+   * - layerIdx = N-1 (Final Layer): smoothly levels off to a flat top at N * lh.
+   */
+  function evalLayerZ(layerIdx, s, numLayers, L, lh, zMode) {
+    if (numLayers <= 1) return lh;
+    const dPre = Math.min(22.0, L * 0.14);
+    const dPost = Math.min(18.0, L * 0.12);
+    const rampW = Math.max(1e-4, dPre + dPost);
+    const f0 = smoothstep(dPre / rampW); // ~0.575 at P0 -> +0.23 mm clearance for Lh=0.40 mm
+
+    if (layerIdx === 0) {
+      if (s <= L - dPre) return lh;
+      const t = (s - (L - dPre)) / rampW;
+      return (1.0 + smoothstep(t)) * lh;
+    }
+
+    // Periodic smooth ramp gRamp(s) going from f0 at s=0 to (1 + f0) at s=L
+    let gRamp;
+    if (s < dPost) {
+      gRamp = smoothstep((dPre + s) / rampW);
+    } else if (s <= L - dPre) {
+      gRamp = 1.0;
+    } else {
+      gRamp = 1.0 + smoothstep((s - (L - dPre)) / rampW);
+    }
+
+    // In 'spiral' mode, blend 30% continuous linear helix + 70% pre/post seam ramp
+    // so Z climbs continuously all loop AND still clears P0 cleanly by f0*lh!
+    let gVal = gRamp;
+    if (zMode === 'spiral') {
+      const alpha = 0.30;
+      const gHelix = f0 + (s / L);
+      gVal = (1.0 - alpha) * gRamp + alpha * gHelix;
+    }
+
+    const rawZ = (layerIdx + gVal) * lh;
+    if (layerIdx === numLayers - 1) {
+      return Math.min(numLayers * lh, rawZ);
+    }
+    return rawZ;
+  }
+
+  /**
    * Generate complete Bambu Lab A1 FullControl G-code string + plan metadata.
    */
   function generateA1Gcode(path, state, opts) {
@@ -1155,12 +1210,147 @@
     const printFeed = Math.round(s.printSpeedMmS * 60);
     const fanPwm = Math.round((s.fanPct / 100) * 255);
 
+    const bodyLines = [];
+    let actualTotalE = 0;
+
+    const startPt = plan.approachPts.length > 0 ? plan.approachPts[0] : plan.loopPts[0];
+    const safeClearZ = lh + 2.0;
+    const L = plan.loopLengthMm;
+
+    // --- LAYER 1 (Flat on bed, optional approach priming path + bridge loop with pre-start ramp into Layer 2) ---
+    bodyLines.push('; CHANGE_LAYER');
+    bodyLines.push(`; Z_HEIGHT: ${lhStr}`);
+    bodyLines.push(`; LAYER_HEIGHT: ${lhStr}`);
+    bodyLines.push(`; layer num/total_layer_count: 1/${t.numLayers}`);
+    bodyLines.push('M73 L1');
+    bodyLines.push('M991 S0 P0 ;notify layer change');
+    bodyLines.push('M106 S0 ; part cooling fan off for Layer 1 adhesion');
+    bodyLines.push('; OBJECT_ID: 1');
+    bodyLines.push('G1 E-0.6 F1800 ; pre-travel anti-ooze from calibration line');
+    bodyLines.push('M204 S6000');
+    bodyLines.push(`G1 Z${fmt(safeClearZ, 2)} F1200`);
+    bodyLines.push(`G1 X${fmt(startPt.x, 3)} Y${fmt(startPt.y, 3)} F18000 ; travel to start`);
+    bodyLines.push(`G1 Z${fmt(lh, 3)} F1200`);
+    bodyLines.push('G1 E0.6 F600 ; restore pressure before continuous extrusion (zero retractions from here on)');
+
+    // 1A. Optional first-layer exterior approach priming path (snip off after printing)
+    if (plan.approachPts.length >= 2) {
+      bodyLines.push('; FEATURE: Skirt');
+      bodyLines.push(`; LINE_WIDTH: ${lwStr}`);
+      bodyLines.push('; FullControl pressure-priming approach path (snip off after print)');
+      bodyLines.push('M204 S500');
+      bodyLines.push(`G1 F${firstFeed}`);
+      for (let i = 1; i < plan.approachPts.length; i++) {
+        const a = plan.approachPts[i - 1];
+        const b = plan.approachPts[i];
+        const ds = Math.hypot(b.x - a.x, b.y - a.y);
+        if (ds < 1e-5) continue;
+        const dE = ds * t.ePerMm;
+        actualTotalE += dE;
+        bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} E${fmt(dE, 5)}`);
+      }
+    }
+
+    // 1B. Layer 1 bridge loop (flat at Z = lh, then begins gradual pre-start Z ramp before P0)
+    bodyLines.push('; FEATURE: Outer wall');
+    bodyLines.push(`; LINE_WIDTH: ${lwStr}`);
+    bodyLines.push('M204 S500');
+    bodyLines.push(`G1 F${firstFeed}`);
+    let lastEmittedZ = lh;
+    for (let i = 1; i < plan.loopPts.length; i++) {
+      const a = plan.loopPts[i - 1];
+      const b = plan.loopPts[i];
+      const ds = Math.hypot(b.x - a.x, b.y - a.y);
+      if (ds < 1e-5) continue;
+      const zA = evalLayerZ(0, plan.cumS[i - 1], t.numLayers, L, lh, s.zMode);
+      const zB = evalLayerZ(0, plan.cumS[i], t.numLayers, L, lh, s.zMode);
+      // Local vertical height above bed (Z_prev = 0) so the gentle pre-ramp stays bonded solidly to the bed
+      const hSeg = clamp(0.5 * (zA + zB), 0.25 * lh, 1.8 * lh);
+      const segArea = computeStadiumArea(t.lwPrintMm, hSeg);
+      const dE = ds * (segArea / FILAMENT_AREA_MM2) * s.flowRatio;
+      actualTotalE += dE;
+
+      if (Math.abs(zB - lastEmittedZ) > 1e-4) {
+        bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} Z${fmt(zB, 3)} E${fmt(dE, 5)}`);
+        lastEmittedZ = zB;
+      } else {
+        bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} E${fmt(dE, 5)}`);
+      }
+    }
+
+    // --- LAYERS 2 .. N (Continuous single-path extrusion, gradual pre/post seam ramp, ZERO retractions!) ---
+    let elapsedModelSec = t.firstLayerTimeSec;
+
+    for (let layerIdx = 1; layerIdx < t.numLayers; layerIdx++) {
+      const layerNum = layerIdx + 1;
+      const zNominal = layerNum * lh;
+      const pct = Math.min(99, Math.max(5, Math.round(((A1_BED.startupTimeSec + elapsedModelSec) / t.totalEstimatedTimeSec) * 100)));
+      const remMin = Math.max(0, Math.round((t.modelPrintTimeSec - elapsedModelSec) / 60));
+
+      bodyLines.push('; CHANGE_LAYER');
+      bodyLines.push(`; Z_HEIGHT: ${fmtTrim(zNominal, 3)}`);
+      bodyLines.push(`; LAYER_HEIGHT: ${lhStr}`);
+      bodyLines.push(`; layer num/total_layer_count: ${layerNum}/${t.numLayers}`);
+      bodyLines.push(`M73 L${layerNum}`);
+      bodyLines.push(`M73 P${pct} R${remMin}`);
+      bodyLines.push(`M991 S0 P${layerIdx} ;notify layer change`);
+
+      if (layerIdx === 1) {
+        bodyLines.push(`M106 S${fanPwm} ; part cooling fan ${s.fanPct}%`);
+        bodyLines.push('; open powerlost recovery');
+        bodyLines.push('M1003 S1');
+        bodyLines.push('M204 S1000');
+        bodyLines.push(`G1 F${printFeed}`);
+      }
+
+      bodyLines.push('; FEATURE: Outer wall');
+      bodyLines.push(`; LINE_WIDTH: ${lwStr}`);
+
+      for (let i = 1; i < plan.loopPts.length; i++) {
+        const a = plan.loopPts[i - 1];
+        const b = plan.loopPts[i];
+        const ds = Math.hypot(b.x - a.x, b.y - a.y);
+        if (ds < 1e-5) continue;
+        const sA = plan.cumS[i - 1];
+        const sB = plan.cumS[i];
+        const zA = evalLayerZ(layerIdx, sA, t.numLayers, L, lh, s.zMode);
+        const zB = evalLayerZ(layerIdx, sB, t.numLayers, L, lh, s.zMode);
+        const zPrevA = evalLayerZ(layerIdx - 1, sA, t.numLayers, L, lh, s.zMode);
+        const zPrevB = evalLayerZ(layerIdx - 1, sB, t.numLayers, L, lh, s.zMode);
+
+        // Exact local vertical bead height above the previous layer (prevents over-extrusion & drag!)
+        const hSeg = clamp(0.5 * ((zA - zPrevA) + (zB - zPrevB)), 0.25 * lh, 1.8 * lh);
+        const segArea = computeStadiumArea(t.lwPrintMm, hSeg);
+        const dE = ds * (segArea / FILAMENT_AREA_MM2) * s.flowRatio;
+        actualTotalE += dE;
+
+        if (Math.abs(zB - lastEmittedZ) > 1e-4) {
+          bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} Z${fmt(zB, 3)} E${fmt(dE, 5)}`);
+          lastEmittedZ = zB;
+        } else {
+          bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} E${fmt(dE, 5)}`);
+        }
+      }
+
+      elapsedModelSec += L / s.printSpeedMmS;
+    }
+
+    // Update telemetry totals from exact summed relative E
+    t.totalFilamentMm = actualTotalE;
+    t.totalVolCm3 = (actualTotalE * FILAMENT_AREA_MM2) / 1000.0;
+    t.totalWeightG = t.totalVolCm3 * A1_BED.filamentDensityGCm3;
+
+    // Post-print clean finish retract (only AFTER all bridge layers are 100% done)
+    bodyLines.push('; Bridge extrusion complete — clean end lift');
+    bodyLines.push('G1 E-1.0 F1800');
+    bodyLines.push(`G1 Z${fmt(Math.min(A1_BED.heightMm, t.actualZMm + 2.0), 2)} F1200`);
+
     const headerLines = [
       '; HEADER_BLOCK_START',
       '; BambuStudio 02.09.01.70',
       `; Generated by TPAC Bridge Sidequest (FullControl Single-Line A1 Exporter)`,
       `; Scale: ${(t.scale * 100).toFixed(2)}% (1:${t.scaleDenom.toFixed(2)}) | Print Lw=${fmt(t.lwPrintMm, 2)} mm, Lh=${fmt(lh, 2)} mm, Speed=${fmt(s.printSpeedMmS, 1)} mm/s`,
-      `; Z-Mode: ${s.zMode === 'spiral' ? 'Continuous Spiral Z (No Retract)' : 'Planar Layers (No Retract)'} | Approach Prime: ${fmt(t.approachLengthMm, 1)} mm`,
+      `; Z-Mode: ${s.zMode === 'spiral' ? 'Continuous Spiral Z (Gradual Seam Transition, No Retract)' : 'Planar Layers (Gradual Seam Transition, No Retract)'} | Approach Prime: ${fmt(t.approachLengthMm, 1)} mm`,
       `; model printing time: ${formatDuration(t.modelPrintTimeSec)}; total estimated time: ${formatDuration(t.totalEstimatedTimeSec)}`,
       `; total layer number: ${t.numLayers}`,
       `; total filament length [mm] : ${fmt(t.totalFilamentMm, 2)}`,
@@ -1211,122 +1401,6 @@
     ];
 
     const startLines = buildA1StartGcode(plan);
-    const bodyLines = [];
-
-    const startPt = plan.approachPts.length > 0 ? plan.approachPts[0] : plan.loopPts[0];
-    const safeClearZ = lh + 2.0;
-
-    // --- LAYER 1 (Flat on bed, approach priming path + full bridge loop, NO retractions after prime) ---
-    bodyLines.push('; CHANGE_LAYER');
-    bodyLines.push(`; Z_HEIGHT: ${lhStr}`);
-    bodyLines.push(`; LAYER_HEIGHT: ${lhStr}`);
-    bodyLines.push(`; layer num/total_layer_count: 1/${t.numLayers}`);
-    bodyLines.push('M73 L1');
-    bodyLines.push('M991 S0 P0 ;notify layer change');
-    bodyLines.push('M106 S0 ; part cooling fan off for Layer 1 adhesion');
-    bodyLines.push('; OBJECT_ID: 1');
-    bodyLines.push('G1 E-0.6 F1800 ; pre-travel anti-ooze from calibration line');
-    bodyLines.push('M204 S6000');
-    bodyLines.push(`G1 Z${fmt(safeClearZ, 2)} F1200`);
-    bodyLines.push(`G1 X${fmt(startPt.x, 3)} Y${fmt(startPt.y, 3)} F18000 ; travel to approach start`);
-    bodyLines.push(`G1 Z${fmt(lh, 3)} F1200`);
-    bodyLines.push('G1 E0.6 F600 ; restore pressure before continuous extrusion (zero retractions from here on)');
-
-    // 1A. First-layer exterior approach priming path (snip off after printing)
-    if (plan.approachPts.length >= 2) {
-      bodyLines.push('; FEATURE: Skirt');
-      bodyLines.push(`; LINE_WIDTH: ${lwStr}`);
-      bodyLines.push('; FullControl pressure-priming approach path (snip off after print)');
-      bodyLines.push('M204 S500');
-      bodyLines.push(`G1 F${firstFeed}`);
-      for (let i = 1; i < plan.approachPts.length; i++) {
-        const a = plan.approachPts[i - 1];
-        const b = plan.approachPts[i];
-        const ds = Math.hypot(b.x - a.x, b.y - a.y);
-        if (ds < 1e-5) continue;
-        const dE = ds * t.ePerMm;
-        bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} E${fmt(dE, 5)}`);
-      }
-    }
-
-    // 1B. Layer 1 full bridge centerline loop (100% flat at Z = lh)
-    bodyLines.push('; FEATURE: Outer wall');
-    bodyLines.push(`; LINE_WIDTH: ${lwStr}`);
-    bodyLines.push('M204 S500');
-    bodyLines.push(`G1 F${firstFeed}`);
-    for (let i = 1; i < plan.loopPts.length; i++) {
-      const a = plan.loopPts[i - 1];
-      const b = plan.loopPts[i];
-      const ds = Math.hypot(b.x - a.x, b.y - a.y);
-      if (ds < 1e-5) continue;
-      const dE = ds * t.ePerMm;
-      bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} E${fmt(dE, 5)}`);
-    }
-
-    // --- LAYERS 2 .. N (Continuous single-path extrusion, ZERO retractions!) ---
-    let elapsedModelSec = t.firstLayerTimeSec;
-    const rampDistMm = Math.min(6.0, plan.loopLengthMm * 0.06);
-
-    for (let layerIdx = 1; layerIdx < t.numLayers; layerIdx++) {
-      const layerNum = layerIdx + 1;
-      const zStart = layerIdx * lh;
-      const zEnd = layerNum * lh;
-      const pct = Math.min(99, Math.max(5, Math.round(((A1_BED.startupTimeSec + elapsedModelSec) / t.totalEstimatedTimeSec) * 100)));
-      const remMin = Math.max(0, Math.round((t.modelPrintTimeSec - elapsedModelSec) / 60));
-
-      bodyLines.push('; CHANGE_LAYER');
-      bodyLines.push(`; Z_HEIGHT: ${fmtTrim(zEnd, 3)}`);
-      bodyLines.push(`; LAYER_HEIGHT: ${lhStr}`);
-      bodyLines.push(`; layer num/total_layer_count: ${layerNum}/${t.numLayers}`);
-      bodyLines.push(`M73 L${layerNum}`);
-      bodyLines.push(`M73 P${pct} R${remMin}`);
-      bodyLines.push(`M991 S0 P${layerIdx} ;notify layer change`);
-
-      if (layerIdx === 1) {
-        bodyLines.push(`M106 S${fanPwm} ; part cooling fan ${s.fanPct}%`);
-        bodyLines.push('; open powerlost recovery');
-        bodyLines.push('M1003 S1');
-        bodyLines.push('M204 S1000');
-        bodyLines.push(`G1 F${printFeed}`);
-      }
-
-      bodyLines.push('; FEATURE: Outer wall');
-      bodyLines.push(`; LINE_WIDTH: ${lwStr}`);
-
-      let lastEmittedZ = zStart;
-      for (let i = 1; i < plan.loopPts.length; i++) {
-        const a = plan.loopPts[i - 1];
-        const b = plan.loopPts[i];
-        const ds = Math.hypot(b.x - a.x, b.y - a.y);
-        if (ds < 1e-5) continue;
-        const dE = ds * t.ePerMm;
-        const sCum = plan.cumS[i];
-
-        let targetZ;
-        if (s.zMode === 'spiral') {
-          targetZ = zStart + (sCum / plan.loopLengthMm) * lh;
-        } else {
-          // Planar layers (no retract): smooth continuous Z ramp over first ~6 mm, then flat
-          const rampFrac = rampDistMm > 1e-4 ? Math.min(1.0, sCum / rampDistMm) : 1.0;
-          targetZ = zStart + rampFrac * lh;
-        }
-
-        if (Math.abs(targetZ - lastEmittedZ) > 1e-4) {
-          bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} Z${fmt(targetZ, 3)} E${fmt(dE, 5)}`);
-          lastEmittedZ = targetZ;
-        } else {
-          bodyLines.push(`G1 X${fmt(b.x, 3)} Y${fmt(b.y, 3)} E${fmt(dE, 5)}`);
-        }
-      }
-
-      elapsedModelSec += plan.loopLengthMm / s.printSpeedMmS;
-    }
-
-    // Post-print clean finish retract (only AFTER all bridge layers are 100% done)
-    bodyLines.push('; Bridge extrusion complete — clean end lift');
-    bodyLines.push('G1 E-1.0 F1800');
-    bodyLines.push(`G1 Z${fmt(Math.min(A1_BED.heightMm, t.actualZMm + 2.0), 2)} F1200`);
-
     const endLines = buildA1EndGcode(plan);
     const gcode = headerLines.concat(startLines, bodyLines, endLines).join('\n') + '\n';
 
@@ -1735,6 +1809,7 @@
     measurePathBounds,
     computeRecommendedScale,
     buildScaledLoopAndApproach,
+    evalLayerZ,
     generateA1Gcode,
     generateA1Gcode3MF,
     drawBedPreview,
